@@ -1,0 +1,2792 @@
+from "../../include/DirtyLittleUI.dbas" import *
+from "../../include/dialog.dbas" import *
+from "../../include/stdio.dbas" import *
+from "../../include/stdlib.dbas" import *
+from "../../include/thread.dbas" import *
+from "src/fits.dbas" import *
+from "src/image_processing.dbas" import *
+from "src/astro_options_panel.dbas" import *
+from "src/editor_history.dbas" import *
+from "src/stacker.dbas" import *
+from "src/session.dbas" import *
+from "src/calibration.dbas" import *
+from "src/registration.dbas" import *
+from "src/advanced_stacker.dbas" import *
+from "src/auto_stacker.dbas" import *
+from "src/auto_stack_job.dbas" import *
+
+# SeeStar Workbench - FITS editing and stacking foundation.
+
+!define ASTRO_MIN_TONE_WINDOW 0.0002f
+!define WORKBENCH_TITLEBAR_HEIGHT 38
+
+g_image: FitsImage* = NULL
+g_processor: AstroImageProcessor* = NULL
+g_beforeProcessor: AstroImageProcessor* = NULL
+g_editorHistory: AstroEditorHistory* = NULL
+g_session: AstroSession* = NULL
+g_stacker: FitsMeanStacker* = NULL
+g_calibration: AstroCalibrationSet* = NULL
+g_registeredStacker: RegisteredSigmaStacker* = NULL
+g_autoSelector: AstroAutoStackSelector* = NULL
+g_autoJob: AstroAutoStackJob* = NULL
+
+editorBlack: float = 0.0f
+editorWhite: float = 1.0f
+editorGamma: float = 1.0f
+editorStretch: float = 28.0f
+editorSaturation: float = 1.0f
+editorContrast: float = 1.0f
+editorWarmth: float = 0.0f
+editorWhiteBalance: float = 0.0f
+editorHighlights: float = 0.0f
+editorSharpen: float = 0.0f
+editorShadows: float = 0.0f
+editorRed: float = 1.0f
+editorGreen: float = 1.0f
+editorBlue: float = 1.0f
+editorNeutralBackground: int = 0
+editorExtractBackground: int = 0
+editorLightPollution: float = 0.0f
+editorHyperbolicStretch: int = 0
+editorDenoise: float = 0.0f
+editorDetail: float = 0.0f
+editorTrails: float = 0.0f
+editorStarProtection: float = 0.0f
+editorStarReduction: float = 0.0f
+editorCropEnabled: int = 0
+editorCropApplied: int = 0
+editorCropLeft: float = 0.0f
+editorCropTop: float = 0.0f
+editorCropRight: float = 1.0f
+editorCropBottom: float = 1.0f
+editorCropAspect: int = 0
+flipVertical: int = 0
+flipHorizontal: int = 0
+editorRotationQuarterTurns: int = 0
+showHistogram: int = 1
+showClippingWarnings: int = 0
+editorCurve: float[5] = [0.0f, 0.25f, 0.5f, 0.75f, 1.0f]
+editorRedCurve: float[5] = [0.0f, 0.25f, 0.5f, 0.75f, 1.0f]
+editorGreenCurve: float[5] = [0.0f, 0.25f, 0.5f, 0.75f, 1.0f]
+editorBlueCurve: float[5] = [0.0f, 0.25f, 0.5f, 0.75f, 1.0f]
+editorCurveChannel: int = 0
+stackSigma: float = 2.5f
+fitsExportInt16: int = 0
+stackDrizzleScale: int = 1
+previewDirty: int = 0
+textureDirty: int = 0
+comparisonPreviewDirty: int = 0
+comparisonTextureDirty: int = 0
+viewportViewMode: int = 0
+previewNeedsFullQuality: int = 0
+previewLastBuildTime: double = 0.0
+startupLoaded: int = 0
+layoutInitialized: int = 0
+astroThemeApplied: int = 0
+lastStackSucceeded: int = 0
+lastStackRejectedSamples: int64 = 0
+autoJobHandled: int = 1
+autoProgressValue: float = 0.0f
+
+statusStorage: char[384]
+fileStorage: char[320]
+captureStorage: char[256]
+coordinateStorage: char[256]
+sensorStorage: char[256]
+qualityStorage: char[256]
+rangeStorage: char[256]
+queueStorage: char[256]
+calibrationStorage: char[384]
+autoJobStorage: char[512]
+autoFolderStorage: char[512]
+cropInfoStorage: char[128]
+redLabelStorage: char[32]
+greenLabelStorage: char[32]
+blueLabelStorage: char[32]
+statusMessage: char* = "Initializing FITS workspace..."
+objectMessage: char* = "NO FITS LOADED"
+fileMessage: char* = "Open a .fit or .fits file to begin"
+captureMessage: char* = "Exposure and capture metadata will appear here"
+coordinateMessage: char* = "WCS coordinates unavailable"
+sensorMessage: char* = "Sensor statistics unavailable"
+qualityMessage: char* = "Quality analysis unavailable"
+rangeMessage: char* = "Pixel range unavailable"
+queueMessage: char* = "STACK QUEUE 0 / 256"
+calibrationMessage: char* = "DARK none / FLAT none"
+autoJobMessage: char* = "READY ? choose a SeeStar capture folder, then press START"
+autoFolderMessage: char* = "No capture folder selected"
+autoFolderInitialized: int = 0
+knobTuningInitialized: int = 0
+editorHistoryGestureActive: int = 0
+editorHistorySuspended: int = 0
+workbenchMenuOpen: int = -1
+workbenchMenuHovered: int = -1
+workbenchMenuCommand: int = 0
+
+function WorkbenchTitleMenuWidth(menuIndex: int) -> float
+    labels: char*[12] = ["📂 Open FITS...", "📤 Export PNG...", "💾 Save Stacked FITS...", "❌ Exit", "↩️ Undo", "↪️ Redo", "📦 Auto Stretch", "🏠 Reset Editor", "📓 Fit View", "📋 Edit View", "Before | After", "📐 Histogram"]
+    shortcuts: char*[12] = ["Ctrl+O", "", "", "Alt+F4", "Ctrl+Z", "Ctrl+Y", "", "", "", "", "", ""]
+    result: float = 164.0f
+    item: int = 0
+    while item < 4
+        index: int = menuIndex * 4 + item
+        rowWidth: float = DMeasureText(labels[index], 12.0f) + 28.0f
+        if shortcuts[index][0] <> 0 then rowWidth += DMeasureText(shortcuts[index], 10.0f) + 24.0f
+        if rowWidth > result then result = rowWidth
+        item += 1
+    end
+    return result
+end
+
+function WorkbenchClamp(value: float, minimum: float, maximum: float) -> float
+    if value < minimum then return minimum
+    if value > maximum then return maximum
+    return value
+end
+
+function WorkbenchCropPixelAspect(mode: int) -> float
+    if mode = 1 then return 1.0f
+    if mode = 2 then return 4.0f / 3.0f
+    if mode = 3 then return 3.0f / 2.0f
+    if mode = 4 then return 16.0f / 9.0f
+    return 0.0f
+end
+
+function WorkbenchCropNormalizedAspect(mode: int) -> float
+    pixelAspect: float = WorkbenchCropPixelAspect(mode)
+    if pixelAspect <= 0.0f Or g_image = NULL Or !g_image.loaded then return 0.0f
+    orientedWidth: int = g_image.meta.width
+    orientedHeight: int = g_image.meta.height
+    if editorRotationQuarterTurns = 1 Or editorRotationQuarterTurns = 3 then
+        orientedWidth = g_image.meta.height
+        orientedHeight = g_image.meta.width
+    end
+    if orientedWidth <= 0 Or orientedHeight <= 0 then return 0.0f
+    return pixelAspect * (float)orientedHeight / (float)orientedWidth
+end
+
+sub WorkbenchApplyCropAspect()
+    normalizedAspect: float = WorkbenchCropNormalizedAspect(editorCropAspect)
+    if normalizedAspect <= 0.0f then return
+    centerX: float = (editorCropLeft + editorCropRight) * 0.5f
+    centerY: float = (editorCropTop + editorCropBottom) * 0.5f
+    maximumW: float = 2.0f * min(centerX, 1.0f - centerX)
+    maximumH: float = 2.0f * min(centerY, 1.0f - centerY)
+    cropW: float = max(0.02f, editorCropRight - editorCropLeft)
+    cropH: float = cropW / normalizedAspect
+    if cropH > maximumH then
+        cropH = maximumH
+        cropW = cropH * normalizedAspect
+    end
+    if cropW > maximumW then
+        cropW = maximumW
+        cropH = cropW / normalizedAspect
+    end
+    editorCropLeft = centerX - cropW * 0.5f
+    editorCropRight = centerX + cropW * 0.5f
+    editorCropTop = centerY - cropH * 0.5f
+    editorCropBottom = centerY + cropH * 0.5f
+end
+
+sub WorkbenchApplyAstroTheme()
+    d2dgui_theme.bgMain = DRGBA(7, 10, 16, 255)
+    d2dgui_theme.bgPanel = DRGBA(12, 17, 25, 255)
+    d2dgui_theme.bgControl = DRGBA(17, 24, 34, 255)
+    d2dgui_theme.accent = DRGBA(88, 160, 164, 255)
+    d2dgui_theme.accentDim = DRGBA(50, 91, 99, 180)
+    d2dgui_theme.textPrimary = DRGBA(198, 207, 211, 255)
+    d2dgui_theme.textSecondary = DRGBA(116, 136, 146, 255)
+    d2dgui_theme.textValue = DRGBA(157, 187, 190, 255)
+    d2dgui_theme.border = DRGBA(36, 50, 61, 255)
+    d2dgui_theme.shadow = DRGBA(1, 3, 7, 180)
+    d2dgui_theme.gridLine = DRGBA(31, 43, 52, 165)
+    d2dgui_theme.knobBody = DRGBA(15, 21, 30, 255)
+    d2dgui_theme.knobIndicator = DRGBA(91, 157, 161, 255)
+    d2dgui_theme.sliderThumb = DRGBA(157, 176, 182, 255)
+    d2dgui_theme.sliderTrack = DRGBA(8, 12, 19, 255)
+    d2dgui_theme.sliderFill = DRGBA(75, 137, 143, 255)
+    d2dgui_theme.toggleOn = DRGBA(76, 139, 143, 255)
+    d2dgui_theme.toggleOff = DRGBA(25, 34, 43, 255)
+    d2dgui_theme.xyDot = DRGBA(145, 176, 179, 255)
+    d2dgui_theme.xyGrid = DRGBA(31, 43, 52, 165)
+    d2dgui_theme.meterFill = DRGBA(83, 149, 153, 255)
+    d2dgui_theme.meterPeak = DRGBA(168, 181, 165, 255)
+    d2dgui_theme.btnNormal = DRGBA(18, 27, 38, 255)
+    d2dgui_theme.btnHover = DRGBA(27, 43, 54, 255)
+    d2dgui_theme.btnPressed = DRGBA(54, 100, 105, 255)
+    d2dgui_theme.btnText = DRGBA(190, 202, 207, 255)
+    d2dgui_theme.checkMark = DRGBA(205, 218, 217, 255)
+    d2dgui_theme.checkBg = DRGBA(10, 15, 23, 255)
+    d2dgui_theme.radioDot = DRGBA(88, 160, 164, 255)
+    d2dgui_theme.radioBg = DRGBA(10, 15, 23, 255)
+    d2dgui_theme.textInputBg = DRGBA(9, 14, 21, 255)
+    d2dgui_theme.textInputBorder = DRGBA(36, 50, 61, 255)
+    d2dgui_theme.textInputFocus = DRGBA(88, 160, 164, 255)
+    d2dgui_theme.selectionBg = DRGBA(56, 103, 108, 210)
+    d2dgui_theme.selectionText = DRGBA(211, 221, 222, 255)
+    d2dgui_theme.listItemHover = DRGBA(33, 53, 62, 170)
+    d2dgui_theme.listItemSelected = DRGBA(52, 93, 98, 195)
+    d2dgui_theme.scrollTrack = DRGBA(8, 12, 19, 255)
+    d2dgui_theme.scrollThumb = DRGBA(43, 57, 68, 255)
+    d2dgui_theme.scrollThumbHover = DRGBA(72, 112, 117, 255)
+    d2dgui_theme.menuBg = DRGBA(11, 16, 24, 255)
+    d2dgui_theme.menuHover = DRGBA(38, 62, 70, 215)
+    d2dgui_theme.menuBorder = DRGBA(36, 50, 61, 255)
+    d2dgui_theme.tooltipBg = DRGBA(13, 20, 29, 248)
+    d2dgui_theme.tooltipText = DRGBA(198, 207, 211, 255)
+    d2dgui_theme.tooltipBorder = DRGBA(61, 91, 99, 255)
+    d2dgui_theme.groupBorder = DRGBA(39, 55, 66, 255)
+    d2dgui_drawBorder = d2dgui_theme.border
+    d2dgui_windowBorderColor = 0xa4a058
+    DSetTitleBarColors(d2dgui_theme.bgPanel, d2dgui_theme.textPrimary)
+end
+
+sub WorkbenchResetMasterCurve()
+    curveIndex: int = 0
+    while curveIndex < 5
+        identityValue: float = (float)curveIndex / 4.0f
+        editorCurve[curveIndex] = identityValue
+        editorRedCurve[curveIndex] = identityValue
+        editorGreenCurve[curveIndex] = identityValue
+        editorBlueCurve[curveIndex] = identityValue
+        curveIndex += 1
+    end
+    editorCurveChannel = 0
+end
+
+sub WorkbenchUpdateCropInfo()
+    if (!editorCropEnabled And !editorCropApplied) Or g_image = NULL Or !g_image.loaded then
+        strcpy(cropInfoStorage, "FULL IMAGE / ENABLE TO EDIT")
+        return
+    end
+    orientedWidth: int = g_image.meta.width
+    orientedHeight: int = g_image.meta.height
+    if editorRotationQuarterTurns = 1 Or editorRotationQuarterTurns = 3 then
+        orientedWidth = g_image.meta.height
+        orientedHeight = g_image.meta.width
+    end
+    cropWidth: int = max(1, (int)((float)orientedWidth * (editorCropRight - editorCropLeft) + 0.5f))
+    cropHeight: int = max(1, (int)((float)orientedHeight * (editorCropBottom - editorCropTop) + 0.5f))
+    if editorCropApplied then
+        snprintf(cropInfoStorage, 127, "APPLIED / %d x %d PX", cropWidth, cropHeight)
+    else
+        snprintf(cropInfoStorage, 127, "%d x %d PX / DRAG HANDLES OR CENTER", cropWidth, cropHeight)
+    end
+end
+
+sub WorkbenchBuildComparisonPreview()
+    comparisonPreviewDirty = 0
+    if g_beforeProcessor = NULL Or g_image = NULL Or !g_image.loaded then return
+    rp: AstroRenderParams
+    p: AstroRenderParams* = &rp
+    AstroInitRenderParams(p)
+    p->blackPoint = g_beforeProcessor.suggestedBlack
+    p->whitePoint = g_beforeProcessor.suggestedWhite
+    p->gammaValue = 1.0f
+    p->stretchValue = 28.0f
+    p->saturation = 1.0f
+    p->redBalance = 1.0f
+    p->greenBalance = 1.0f
+    p->blueBalance = 1.0f
+    p->flipVertical = flipVertical
+    p->flipHorizontal = flipHorizontal
+    p->rotationQuarterTurns = editorRotationQuarterTurns
+    p->cropLeft = editorCropApplied ? editorCropLeft : 0.0f
+    p->cropTop = editorCropApplied ? editorCropTop : 0.0f
+    p->cropRight = editorCropApplied ? editorCropRight : 1.0f
+    p->cropBottom = editorCropApplied ? editorCropBottom : 1.0f
+    p->contrast = 1.0f
+    if g_beforeProcessor.BuildPreview(1400, p) then
+        comparisonTextureDirty = 1
+    end
+end
+
+sub WorkbenchCaptureEditorState(state: AstroEditorState*)
+    if state = NULL then return
+    state->blackPoint = editorBlack
+    state->whitePoint = editorWhite
+    state->gammaValue = editorGamma
+    state->stretchValue = editorStretch
+    state->saturation = editorSaturation
+    state->contrast = editorContrast
+    state->warmth = editorWarmth
+    state->whiteBalance = editorWhiteBalance
+    state->highlights = editorHighlights
+    state->sharpen = editorSharpen
+    state->shadows = editorShadows
+    state->redBalance = editorRed
+    state->greenBalance = editorGreen
+    state->blueBalance = editorBlue
+    state->neutralBackground = editorNeutralBackground
+    state->extractBackground = editorExtractBackground
+    state->lightPollution = editorLightPollution
+    state->hyperbolicStretch = editorHyperbolicStretch
+    state->denoise = editorDenoise
+    state->detail = editorDetail
+    state->trails = editorTrails
+    state->starProtection = editorStarProtection
+    state->starReduction = editorStarReduction
+    state->cropEnabled = editorCropEnabled
+    state->cropApplied = editorCropApplied
+    state->cropLeft = editorCropLeft
+    state->cropTop = editorCropTop
+    state->cropRight = editorCropRight
+    state->cropBottom = editorCropBottom
+    state->cropAspectMode = editorCropAspect
+    state->flipVertical = flipVertical
+    state->flipHorizontal = flipHorizontal
+    state->rotationQuarterTurns = editorRotationQuarterTurns
+    state->showHistogram = showHistogram
+    state->showClippingWarnings = showClippingWarnings
+    state->viewMode = viewportViewMode
+    state->curveChannel = editorCurveChannel
+    memcpy(&state->masterCurve[0], &editorCurve[0], 5 * sizeof(float))
+    memcpy(&state->redCurve[0], &editorRedCurve[0], 5 * sizeof(float))
+    memcpy(&state->greenCurve[0], &editorGreenCurve[0], 5 * sizeof(float))
+    memcpy(&state->blueCurve[0], &editorBlueCurve[0], 5 * sizeof(float))
+end
+
+sub WorkbenchApplyEditorState(state: AstroEditorState*)
+    if state = NULL then return
+    editorHistorySuspended = 1
+    editorBlack = state->blackPoint
+    editorWhite = state->whitePoint
+    editorGamma = state->gammaValue
+    editorStretch = state->stretchValue
+    editorSaturation = state->saturation
+    editorContrast = state->contrast
+    editorWarmth = state->warmth
+    editorWhiteBalance = state->whiteBalance
+    editorHighlights = state->highlights
+    editorSharpen = state->sharpen
+    editorShadows = state->shadows
+    editorRed = state->redBalance
+    editorGreen = state->greenBalance
+    editorBlue = state->blueBalance
+    editorNeutralBackground = state->neutralBackground
+    editorExtractBackground = state->extractBackground
+    editorLightPollution = state->lightPollution
+    editorHyperbolicStretch = state->hyperbolicStretch
+    editorDenoise = state->denoise
+    editorDetail = state->detail
+    editorTrails = state->trails
+    editorStarProtection = state->starProtection
+    editorStarReduction = state->starReduction
+    editorCropEnabled = state->cropEnabled
+    editorCropApplied = state->cropApplied
+    editorCropLeft = state->cropLeft
+    editorCropTop = state->cropTop
+    editorCropRight = state->cropRight
+    editorCropBottom = state->cropBottom
+    editorCropAspect = state->cropAspectMode
+    flipVertical = state->flipVertical
+    flipHorizontal = state->flipHorizontal
+    editorRotationQuarterTurns = state->rotationQuarterTurns
+    showHistogram = state->showHistogram
+    showClippingWarnings = state->showClippingWarnings
+    viewportViewMode = state->viewMode
+    editorCurveChannel = state->curveChannel
+    memcpy(&editorCurve[0], &state->masterCurve[0], 5 * sizeof(float))
+    memcpy(&editorRedCurve[0], &state->redCurve[0], 5 * sizeof(float))
+    memcpy(&editorGreenCurve[0], &state->greenCurve[0], 5 * sizeof(float))
+    memcpy(&editorBlueCurve[0], &state->blueCurve[0], 5 * sizeof(float))
+    WorkbenchUpdateCropInfo()
+    optionsPanel.BlackPoint = editorBlack
+    optionsPanel.WhitePoint = editorWhite
+    optionsPanel.GammaValue = editorGamma
+    optionsPanel.StretchValue = editorStretch
+    optionsPanel.SaturationValue = editorSaturation
+    optionsPanel.ContrastValue = editorContrast
+    optionsPanel.WarmthValue = editorWarmth
+    optionsPanel.WhiteBalanceValue = editorWhiteBalance
+    optionsPanel.HighlightsValue = editorHighlights
+    optionsPanel.SharpenValue = editorSharpen
+    optionsPanel.ShadowsValue = editorShadows
+    optionsPanel.RedValue = editorRed
+    optionsPanel.GreenValue = editorGreen
+    optionsPanel.BlueValue = editorBlue
+    optionsPanel.RotationQuarterTurns = editorRotationQuarterTurns
+    optionsPanel.FlipHorizontal = flipHorizontal
+    optionsPanel.FlipVertical = flipVertical
+    optionsPanel.ShowHistogram = showHistogram
+    optionsPanel.ShowClippingWarnings = showClippingWarnings
+    optionsPanel.NeutralBackground = editorNeutralBackground
+    optionsPanel.ExtractBackground = editorExtractBackground
+    optionsPanel.LightPollutionValue = editorLightPollution
+    optionsPanel.Hyperbolic = editorHyperbolicStretch
+    optionsPanel.DenoiseValue = editorDenoise
+    optionsPanel.DetailValue = editorDetail
+    optionsPanel.TrailsValue = editorTrails
+    optionsPanel.StarProtectionValue = editorStarProtection
+    optionsPanel.StarReductionValue = editorStarReduction
+    optionsPanel.CropEnabled = editorCropEnabled
+    optionsPanel.CropAspect = editorCropAspect
+    optionsPanel.CropText = &cropInfoStorage[0]
+    optionsPanel.ViewMode = viewportViewMode
+    viewport.ResetView()
+    previewDirty = 1
+    comparisonPreviewDirty = 1
+    editorHistorySuspended = 0
+end
+
+sub WorkbenchCheckpointEditor()
+    if editorHistorySuspended Or g_editorHistory = NULL Or g_image = NULL Or !g_image.loaded then return
+    if DIsMouseButtonDown(0) And editorHistoryGestureActive then return
+    current: AstroEditorState
+    WorkbenchCaptureEditorState(&current)
+    g_editorHistory.Checkpoint(&current)
+    if DIsMouseButtonDown(0) then editorHistoryGestureActive = 1
+end
+
+sub WorkbenchUndoEditor()
+    if g_editorHistory = NULL then return
+    current: AstroEditorState
+    restored: AstroEditorState
+    WorkbenchCaptureEditorState(&current)
+    if g_editorHistory.Undo(&current, &restored) then WorkbenchApplyEditorState(&restored)
+end
+
+sub WorkbenchRedoEditor()
+    if g_editorHistory = NULL then return
+    current: AstroEditorState
+    restored: AstroEditorState
+    WorkbenchCaptureEditorState(&current)
+    if g_editorHistory.Redo(&current, &restored) then WorkbenchApplyEditorState(&restored)
+end
+
+sub WorkbenchPollEditorShortcuts()
+    if !DIsMouseButtonDown(0) then editorHistoryGestureActive = 0
+    if !DIsKeyDown(D2DGUI_KEY_CTRL) then return
+    if DIsKeyPressed(79) then
+        workbenchMenuCommand = 1
+    elif DIsKeyPressed(D2DGUI_KEY_Y) Or (DIsKeyDown(D2DGUI_KEY_SHIFT) And DIsKeyPressed(D2DGUI_KEY_Z)) then
+        WorkbenchRedoEditor()
+    elif DIsKeyPressed(D2DGUI_KEY_Z) then
+        WorkbenchUndoEditor()
+    end
+end
+
+class D2DAstroViewport
+    controlID: int
+    parentForm: void*
+    x: float
+    y: float
+    w: float
+    h: float
+    caption: char[64]
+    visible: int
+    tag: void*
+    texture: D2DBitmap*
+    beforeTexture: D2DBitmap*
+    clippingTexture: D2DBitmap*
+    zoom: float
+    panX: float
+    panY: float
+    dragging: int
+    dragX: float
+    dragY: float
+    startPanX: float
+    startPanY: float
+    activeCropHandle: int
+    cropDragX: float
+    cropDragY: float
+    cropStartLeft: float
+    cropStartTop: float
+    cropStartRight: float
+    cropStartBottom: float
+    activeCurvePoint: int
+    backgroundShader: D2DShader*
+    ambientImageShader: D2DShader*
+    backgroundTime: float
+    shaderLoadAttempted: int
+
+    sub __init__()
+        self.controlID = 0
+        self.parentForm = NULL
+        self.x = 314.0f
+        self.y = 108.0f
+        self.w = 868.0f
+        self.h = 796.0f
+        self.visible = 1
+        self.tag = NULL
+        self.texture = NULL
+        self.beforeTexture = NULL
+        self.clippingTexture = NULL
+        self.zoom = 1.0f
+        self.panX = 0.0f
+        self.panY = 0.0f
+        self.dragging = 0
+        self.activeCropHandle = -1
+        self.activeCurvePoint = -1
+        self.backgroundShader = NULL
+        self.ambientImageShader = NULL
+        self.backgroundTime = 0.0f
+        self.shaderLoadAttempted = 0
+        memset(self.caption, 0, 64)
+    end
+
+    sub EnsureBackgroundAssets()
+        if self.shaderLoadAttempted = 0 then
+            self.shaderLoadAttempted = 1
+            self.backgroundShader = DLoadShader(NULL, "astro_viewport.hlsl")
+            if self.backgroundShader = NULL then self.backgroundShader = DLoadShader(NULL, "Projects/SeeStarWorkbench/astro_viewport.hlsl")
+            self.ambientImageShader = DLoadShader(NULL, "fits_ambient.hlsl")
+            if self.ambientImageShader = NULL then self.ambientImageShader = DLoadShader(NULL, "Projects/SeeStarWorkbench/fits_ambient.hlsl")
+        end
+    end
+
+    sub ResetView()
+        self.zoom = 1.0f
+        self.panX = 0.0f
+        self.panY = 0.0f
+    end
+
+    sub RefreshTexture()
+        if g_processor = NULL Or g_processor.pixels = NULL then return
+        if self.texture <> NULL And (self.texture.width <> g_processor.outputWidth Or self.texture.height <> g_processor.outputHeight) then
+            D2D_ReleaseBitmap(self.texture)
+            self.texture = NULL
+        end
+        if self.texture = NULL then
+            self.texture = D2D_CreateBitmapFromMemory(DGetRenderTarget(), g_processor.pixels, g_processor.outputWidth, g_processor.outputHeight)
+        else
+            D2D_UpdateBitmapFromMemory(self.texture, g_processor.pixels)
+        end
+        if showClippingWarnings then
+            if self.clippingTexture <> NULL And (self.clippingTexture.width <> g_processor.outputWidth Or self.clippingTexture.height <> g_processor.outputHeight) then
+                D2D_ReleaseBitmap(self.clippingTexture)
+                self.clippingTexture = NULL
+            end
+            byteCount: int = g_processor.outputWidth * g_processor.outputHeight * 4
+            warningPixels: unsigned char* = (unsigned char*)malloc(byteCount)
+            if warningPixels <> NULL then
+                memcpy(warningPixels, g_processor.pixels, byteCount)
+                pixelIndex: int = 0
+                while pixelIndex < g_processor.outputWidth * g_processor.outputHeight
+                    offset: int = pixelIndex * 4
+                    blue: int = (int)g_processor.pixels[offset]
+                    green: int = (int)g_processor.pixels[offset + 1]
+                    red: int = (int)g_processor.pixels[offset + 2]
+                    if red >= 254 Or green >= 254 Or blue >= 254 then
+                        warningPixels[offset] = 28
+                        warningPixels[offset + 1] = 42
+                        warningPixels[offset + 2] = 255
+                    elif red <= 1 And green <= 1 And blue <= 1 then
+                        warningPixels[offset] = 255
+                        warningPixels[offset + 1] = 92
+                        warningPixels[offset + 2] = 24
+                    end
+                    pixelIndex += 1
+                end
+                if self.clippingTexture = NULL then
+                    self.clippingTexture = D2D_CreateBitmapFromMemory(DGetRenderTarget(), warningPixels, g_processor.outputWidth, g_processor.outputHeight)
+                else
+                    D2D_UpdateBitmapFromMemory(self.clippingTexture, warningPixels)
+                end
+                free(warningPixels)
+            end
+        end
+        textureDirty = 0
+    end
+
+    sub RefreshBeforeTexture()
+        if g_beforeProcessor = NULL Or g_beforeProcessor.pixels = NULL then return
+        if self.beforeTexture <> NULL And (self.beforeTexture.width <> g_beforeProcessor.outputWidth Or self.beforeTexture.height <> g_beforeProcessor.outputHeight) then
+            D2D_ReleaseBitmap(self.beforeTexture)
+            self.beforeTexture = NULL
+        end
+        if self.beforeTexture = NULL then
+            self.beforeTexture = D2D_CreateBitmapFromMemory(DGetRenderTarget(), g_beforeProcessor.pixels, g_beforeProcessor.outputWidth, g_beforeProcessor.outputHeight)
+        else
+            D2D_UpdateBitmapFromMemory(self.beforeTexture, g_beforeProcessor.pixels)
+        end
+        comparisonTextureDirty = 0
+    end
+
+    sub HandleInput(drawX: float, drawY: float, drawW: float, drawH: float)
+        mx: float = (float)DGetMouseX()
+        my: float = (float)DGetMouseY()
+        inside: int = mx >= drawX And mx <= drawX + drawW And my >= drawY And my <= drawY + drawH
+        if optionsPanel <> NULL And optionsPanel.ContainsPoint(mx, my) then inside = 0
+        overCurve: int = 0
+        if showHistogram then
+            curvePanelW: float = min(390.0f, drawW * 0.48f)
+            curvePanelH: float = 160.0f
+            curvePanelX: float = drawX + 14.0f
+            curvePanelY: float = drawY + drawH - curvePanelH - 14.0f
+            overCurve = mx >= curvePanelX And mx <= curvePanelX + curvePanelW And my >= curvePanelY And my <= curvePanelY + curvePanelH
+        end
+        if overCurve then inside = 0
+        wheel: float = DGetMouseWheelMove()
+        if inside And wheel <> 0.0f then
+            oldZoom: float = self.zoom
+            self.zoom = WorkbenchClamp(self.zoom * (1.0f + wheel * 0.12f), 0.25f, 8.0f)
+            if oldZoom <> 0.0f then
+                ratio: float = self.zoom / oldZoom
+                self.panX *= ratio
+                self.panY *= ratio
+            end
+        end
+        if editorCropEnabled then return
+        if inside And DIsMouseButtonPressed(0) then
+            self.dragging = 1
+            self.dragX = mx
+            self.dragY = my
+            self.startPanX = self.panX
+            self.startPanY = self.panY
+        end
+        if self.dragging then
+            if DIsMouseButtonDown(0) then
+                self.panX = self.startPanX + mx - self.dragX
+                self.panY = self.startPanY + my - self.dragY
+            else
+                self.dragging = 0
+            end
+        end
+    end
+
+    sub ResizeCropLocked(normalizedX: float, normalizedY: float, minimumW: float, minimumH: float)
+        ratio: float = WorkbenchCropNormalizedAspect(editorCropAspect)
+        handle: int = self.activeCropHandle
+        if ratio <= 0.0f Or handle < 0 Or handle >= 8 then return
+        minimumLockedW: float = max(minimumW, minimumH * ratio)
+        minimumLockedH: float = minimumLockedW / ratio
+        if handle = 0 Or handle = 2 Or handle = 4 Or handle = 6 then
+            anchorX: float = (handle = 0 Or handle = 6) ? self.cropStartRight : self.cropStartLeft
+            anchorY: float = (handle = 0 Or handle = 2) ? self.cropStartBottom : self.cropStartTop
+            cropW: float = (float)fabs((double)(normalizedX - anchorX))
+            cropH: float = (float)fabs((double)(normalizedY - anchorY))
+            if cropW / ratio > cropH then
+                cropH = cropW / ratio
+            else
+                cropW = cropH * ratio
+            end
+            maximumW: float = (handle = 0 Or handle = 6) ? anchorX : 1.0f - anchorX
+            maximumH: float = (handle = 0 Or handle = 2) ? anchorY : 1.0f - anchorY
+            allowedW: float = min(maximumW, maximumH * ratio)
+            cropW = min(max(cropW, minimumLockedW), allowedW)
+            cropH = cropW / ratio
+            if handle = 0 then
+                editorCropLeft = anchorX - cropW
+                editorCropTop = anchorY - cropH
+                editorCropRight = anchorX
+                editorCropBottom = anchorY
+            elif handle = 2 then
+                editorCropLeft = anchorX
+                editorCropTop = anchorY - cropH
+                editorCropRight = anchorX + cropW
+                editorCropBottom = anchorY
+            elif handle = 4 then
+                editorCropLeft = anchorX
+                editorCropTop = anchorY
+                editorCropRight = anchorX + cropW
+                editorCropBottom = anchorY + cropH
+            else
+                editorCropLeft = anchorX - cropW
+                editorCropTop = anchorY
+                editorCropRight = anchorX
+                editorCropBottom = anchorY + cropH
+            end
+        elif handle = 1 Or handle = 5 then
+            anchorY: float = handle = 1 ? self.cropStartBottom : self.cropStartTop
+            centerX: float = (self.cropStartLeft + self.cropStartRight) * 0.5f
+            cropH: float = max((float)fabs((double)(normalizedY - anchorY)), minimumLockedH)
+            maximumH: float = handle = 1 ? anchorY : 1.0f - anchorY
+            maximumW: float = 2.0f * min(centerX, 1.0f - centerX)
+            cropH = min(cropH, min(maximumH, maximumW / ratio))
+            cropW: float = cropH * ratio
+            editorCropLeft = centerX - cropW * 0.5f
+            editorCropRight = centerX + cropW * 0.5f
+            if handle = 1 then
+                editorCropTop = anchorY - cropH
+                editorCropBottom = anchorY
+            else
+                editorCropTop = anchorY
+                editorCropBottom = anchorY + cropH
+            end
+        else
+            anchorX: float = handle = 7 ? self.cropStartRight : self.cropStartLeft
+            centerY: float = (self.cropStartTop + self.cropStartBottom) * 0.5f
+            cropW: float = max((float)fabs((double)(normalizedX - anchorX)), minimumLockedW)
+            maximumW: float = handle = 7 ? anchorX : 1.0f - anchorX
+            maximumH: float = 2.0f * min(centerY, 1.0f - centerY)
+            cropW = min(cropW, min(maximumW, maximumH * ratio))
+            cropH: float = cropW / ratio
+            editorCropTop = centerY - cropH * 0.5f
+            editorCropBottom = centerY + cropH * 0.5f
+            if handle = 7 then
+                editorCropLeft = anchorX - cropW
+                editorCropRight = anchorX
+            else
+                editorCropLeft = anchorX
+                editorCropRight = anchorX + cropW
+            end
+        end
+    end
+
+    sub HandleCropInput(imageX: float, imageY: float, imageW: float, imageH: float)
+        if !editorCropEnabled Or imageW <= 1.0f Or imageH <= 1.0f then
+            self.activeCropHandle = -1
+            return
+        end
+        left: float = imageX + editorCropLeft * imageW
+        top: float = imageY + editorCropTop * imageH
+        right: float = imageX + editorCropRight * imageW
+        bottom: float = imageY + editorCropBottom * imageH
+        centerX: float = (left + right) * 0.5f
+        centerY: float = (top + bottom) * 0.5f
+        handleX: float[8]
+        handleY: float[8]
+        handleX[0] = left
+        handleY[0] = top
+        handleX[1] = centerX
+        handleY[1] = top
+        handleX[2] = right
+        handleY[2] = top
+        handleX[3] = right
+        handleY[3] = centerY
+        handleX[4] = right
+        handleY[4] = bottom
+        handleX[5] = centerX
+        handleY[5] = bottom
+        handleX[6] = left
+        handleY[6] = bottom
+        handleX[7] = left
+        handleY[7] = centerY
+        mx: float = (float)DGetMouseX()
+        my: float = (float)DGetMouseY()
+        if DIsMouseButtonPressed(0) then
+            self.activeCropHandle = -1
+            handleIndex: int = 0
+            while handleIndex < 8
+                if fabs((double)(mx - handleX[handleIndex])) <= 11.0 And fabs((double)(my - handleY[handleIndex])) <= 11.0 then
+                    self.activeCropHandle = handleIndex
+                    handleIndex = 8
+                else
+                    handleIndex += 1
+                end
+            end
+            if self.activeCropHandle < 0 And mx > left And mx < right And my > top And my < bottom then self.activeCropHandle = 8
+            if self.activeCropHandle >= 0 then
+                WorkbenchCheckpointEditor()
+                self.cropDragX = mx
+                self.cropDragY = my
+                self.cropStartLeft = editorCropLeft
+                self.cropStartTop = editorCropTop
+                self.cropStartRight = editorCropRight
+                self.cropStartBottom = editorCropBottom
+            end
+        end
+        if self.activeCropHandle >= 0 then
+            if DIsMouseButtonDown(0) then
+                normalizedX: float = WorkbenchClamp((mx - imageX) / imageW, 0.0f, 1.0f)
+                normalizedY: float = WorkbenchClamp((my - imageY) / imageH, 0.0f, 1.0f)
+                minimumW: float = max(0.02f, 24.0f / imageW)
+                minimumH: float = max(0.02f, 24.0f / imageH)
+                if editorCropAspect > 0 And self.activeCropHandle < 8 then
+                    self.ResizeCropLocked(normalizedX, normalizedY, minimumW, minimumH)
+                else
+                    if self.activeCropHandle = 0 Or self.activeCropHandle = 6 Or self.activeCropHandle = 7 then editorCropLeft = min(normalizedX, editorCropRight - minimumW)
+                    if self.activeCropHandle = 2 Or self.activeCropHandle = 3 Or self.activeCropHandle = 4 then editorCropRight = max(normalizedX, editorCropLeft + minimumW)
+                    if self.activeCropHandle = 0 Or self.activeCropHandle = 1 Or self.activeCropHandle = 2 then editorCropTop = min(normalizedY, editorCropBottom - minimumH)
+                    if self.activeCropHandle = 4 Or self.activeCropHandle = 5 Or self.activeCropHandle = 6 then editorCropBottom = max(normalizedY, editorCropTop + minimumH)
+                end
+                if self.activeCropHandle = 8 then
+                    deltaX: float = (mx - self.cropDragX) / imageW
+                    deltaY: float = (my - self.cropDragY) / imageH
+                    cropW: float = self.cropStartRight - self.cropStartLeft
+                    cropH: float = self.cropStartBottom - self.cropStartTop
+                    editorCropLeft = WorkbenchClamp(self.cropStartLeft + deltaX, 0.0f, 1.0f - cropW)
+                    editorCropTop = WorkbenchClamp(self.cropStartTop + deltaY, 0.0f, 1.0f - cropH)
+                    editorCropRight = editorCropLeft + cropW
+                    editorCropBottom = editorCropTop + cropH
+                end
+                WorkbenchUpdateCropInfo()
+            else
+                self.activeCropHandle = -1
+            end
+        end
+    end
+
+    sub DrawCropOverlay(imageX: float, imageY: float, imageW: float, imageH: float)
+        if !editorCropEnabled then return
+        left: float = imageX + editorCropLeft * imageW
+        top: float = imageY + editorCropTop * imageH
+        right: float = imageX + editorCropRight * imageW
+        bottom: float = imageY + editorCropBottom * imageH
+        overlay: D2DColor = DRGBA(2, 7, 12, 155)
+        DDrawRectangle(imageX, imageY, imageW, max(0.0f, top - imageY), overlay)
+        DDrawRectangle(imageX, bottom, imageW, max(0.0f, imageY + imageH - bottom), overlay)
+        DDrawRectangle(imageX, top, max(0.0f, left - imageX), max(0.0f, bottom - top), overlay)
+        DDrawRectangle(right, top, max(0.0f, imageX + imageW - right), max(0.0f, bottom - top), overlay)
+        DDrawRectangleLines(left, top, right - left, bottom - top, 2.0f, DRGBA(240, 246, 248, 245))
+        handleX: float[8]
+        handleY: float[8]
+        handleX[0] = left
+        handleY[0] = top
+        handleX[1] = (left + right) * 0.5f
+        handleY[1] = top
+        handleX[2] = right
+        handleY[2] = top
+        handleX[3] = right
+        handleY[3] = (top + bottom) * 0.5f
+        handleX[4] = right
+        handleY[4] = bottom
+        handleX[5] = (left + right) * 0.5f
+        handleY[5] = bottom
+        handleX[6] = left
+        handleY[6] = bottom
+        handleX[7] = left
+        handleY[7] = (top + bottom) * 0.5f
+        handleIndex: int = 0
+        while handleIndex < 8
+            DDrawRectangle(handleX[handleIndex] - 5.0f, handleY[handleIndex] - 5.0f, 10.0f, 10.0f, d2dgui_theme.accent)
+            DDrawRectangleLines(handleX[handleIndex] - 5.0f, handleY[handleIndex] - 5.0f, 10.0f, 10.0f, 1.0f, DRGBA(245, 250, 252, 255))
+            handleIndex += 1
+        end
+    end
+
+    sub DrawImagePane(bitmap: D2DBitmap*, paneX: float, paneY: float, paneW: float, paneH: float, label: char*, drawCrop: int, drawInspector: int)
+        if bitmap = NULL Or bitmap.width <= 0 Or bitmap.height <= 0 then return
+        fitScale: float = min(paneW / (float)bitmap.width, paneH / (float)bitmap.height)
+        scale: float = fitScale * self.zoom
+        imageW: float = (float)bitmap.width * scale
+        imageH: float = (float)bitmap.height * scale
+        if imageW <= paneW then
+            self.panX = 0.0f
+        else
+            maxPanX: float = (imageW - paneW) * 0.5f
+            self.panX = WorkbenchClamp(self.panX, -maxPanX, maxPanX)
+        end
+        if imageH <= paneH then
+            self.panY = 0.0f
+        else
+            maxPanY: float = (imageH - paneH) * 0.5f
+            self.panY = WorkbenchClamp(self.panY, -maxPanY, maxPanY)
+        end
+        imageX: float = paneX + (paneW - imageW) * 0.5f + self.panX
+        imageY: float = paneY + (paneH - imageH) * 0.5f + self.panY
+        if drawCrop then self.HandleCropInput(imageX, imageY, imageW, imageH)
+        DPushClipRect(paneX, paneY, paneW, paneH)
+        DDrawTextureRect(bitmap, imageX, imageY, imageW, imageH, DRGBA(255, 255, 255, 255))
+        DDrawRectangleLines(imageX - 1.0f, imageY - 1.0f, imageW + 2.0f, imageH + 2.0f, 1.0f, DRGBA(77, 139, 154, 230))
+        DDrawRectangleLines(imageX, imageY, imageW, imageH, 1.0f, DRGBA(174, 213, 218, 150))
+        if drawCrop then self.DrawCropOverlay(imageX, imageY, imageW, imageH)
+        DDrawRectangle(paneX + 10.0f, paneY + 10.0f, 124.0f, 24.0f, DRGBA(7, 10, 16, 220))
+        DDrawText(label, paneX + 18.0f, paneY + 16.0f, 10.0f, d2dgui_theme.textPrimary)
+        if drawInspector then self.DrawHistogram(paneX, paneY, paneW, paneH)
+        DPopClip()
+    end
+
+    sub DrawHistogram(drawX: float, drawY: float, drawW: float, drawH: float)
+        if !showHistogram Or g_processor = NULL Or g_processor.histogramPeak <= 0 then return
+        panelW: float = min(390.0f, drawW * 0.48f)
+        panelH: float = 160.0f
+        hx: float = drawX + 14.0f
+        hy: float = drawY + drawH - panelH - 14.0f
+        DDrawRectangleRounded(hx, hy, panelW, panelH, d2dgui_theme.panelRadius, d2dgui_theme.bgPanel)
+        DDrawRectangleRoundedLines(hx, hy, panelW, panelH, d2dgui_theme.panelRadius, 1.0f, d2dgui_theme.border)
+        DDrawText("RGB CURVES", hx + 12.0f, hy + 8.0f, 10.0f, d2dgui_theme.textPrimary)
+        chartX: float = hx + 12.0f
+        chartY: float = hy + 28.0f
+        chartW: float = panelW - 24.0f
+        chartH: float = panelH - 46.0f
+        grid: int = 1
+        while grid < 4
+            gx: float = chartX + chartW * ((float)grid / 4.0f)
+            gy: float = chartY + chartH * ((float)grid / 4.0f)
+            DDrawLine(gx, chartY, gx, chartY + chartH, 0.6f, d2dgui_theme.gridLine)
+            DDrawLine(chartX, gy, chartX + chartW, gy, 0.6f, d2dgui_theme.gridLine)
+            grid += 1
+        end
+        DDrawRectangleLines(chartX, chartY, chartW, chartH, 1.0f, d2dgui_theme.border)
+
+        luminanceValues: int* = &g_processor.histogram[0]
+        redValues: int* = &g_processor.histogramRed[0]
+        greenValues: int* = &g_processor.histogramGreen[0]
+        blueValues: int* = &g_processor.histogramBlue[0]
+        peak: int = g_processor.histogramPeak
+        peak = max(peak, g_processor.histogramRedPeak)
+        peak = max(peak, g_processor.histogramGreenPeak)
+        peak = max(peak, g_processor.histogramBluePeak)
+        logPeak: double = log(1.0 + (double)max(1, peak))
+        metadata: FitsMetadata* = NULL
+        colorImage: int = 0
+        if g_image <> NULL then
+            metadata = &g_image.meta
+            colorImage = metadata->channels >= 3
+        end
+        previousX: float = chartX
+        previousLumY: float = chartY + chartH
+        previousRedY: float = previousLumY
+        previousGreenY: float = previousLumY
+        previousBlueY: float = previousLumY
+        i: int = 0
+        while i < 256
+            x: float = chartX + ((float)i / 255.0f) * chartW
+            lumNormalized: float = WorkbenchClamp((float)(log(1.0 + (double)luminanceValues[i]) / logPeak), 0.0f, 1.0f)
+            lumHeight: float = lumNormalized * chartH
+            lumY: float = chartY + chartH - lumHeight
+            if colorImage then
+                redHeight: float = WorkbenchClamp((float)(log(1.0 + (double)redValues[i]) / logPeak), 0.0f, 1.0f) * chartH
+                greenHeight: float = WorkbenchClamp((float)(log(1.0 + (double)greenValues[i]) / logPeak), 0.0f, 1.0f) * chartH
+                blueHeight: float = WorkbenchClamp((float)(log(1.0 + (double)blueValues[i]) / logPeak), 0.0f, 1.0f) * chartH
+                redY: float = chartY + chartH - redHeight
+                greenY: float = chartY + chartH - greenHeight
+                blueY: float = chartY + chartH - blueHeight
+                DDrawLine(x, chartY + chartH, x, redY, 1.0f, DRGBA(255, 65, 85, 45))
+                DDrawLine(x, chartY + chartH, x, greenY, 1.0f, DRGBA(55, 225, 115, 45))
+                DDrawLine(x, chartY + chartH, x, blueY, 1.0f, DRGBA(70, 125, 255, 45))
+                if i > 0 then
+                    DDrawLine(previousX, previousRedY, x, redY, 1.4f, DRGBA(255, 75, 95, 230))
+                    DDrawLine(previousX, previousGreenY, x, greenY, 1.4f, DRGBA(65, 235, 125, 230))
+                    DDrawLine(previousX, previousBlueY, x, blueY, 1.4f, DRGBA(80, 145, 255, 230))
+                end
+                previousRedY = redY
+                previousGreenY = greenY
+                previousBlueY = blueY
+            else
+                DDrawLine(x, chartY + chartH, x, lumY, 1.0f, DRGBA(220, 225, 230, 75))
+            end
+            if i > 0 then DDrawLine(previousX, previousLumY, x, lumY, 1.0f, DRGBA(235, 238, 242, 190))
+            previousX = x
+            previousLumY = lumY
+            i += 1
+        end
+        tabX: float = hx + panelW - 112.0f
+        if colorImage then
+            tabY: float = hy + 6.0f
+            masterTabColor: D2DColor = editorCurveChannel = 0 ? d2dgui_theme.textPrimary : d2dgui_theme.textSecondary
+            redTabColor: D2DColor = editorCurveChannel = 1 ? DRGBA(255, 95, 110, 255) : DRGBA(150, 70, 78, 255)
+            greenTabColor: D2DColor = editorCurveChannel = 2 ? DRGBA(75, 245, 135, 255) : DRGBA(55, 145, 90, 255)
+            blueTabColor: D2DColor = editorCurveChannel = 3 ? DRGBA(95, 160, 255, 255) : DRGBA(65, 95, 155, 255)
+            DDrawText("RGB", tabX, tabY, 10.0f, masterTabColor)
+            DDrawText("R", tabX + 42.0f, tabY, 10.0f, redTabColor)
+            DDrawText("G", tabX + 62.0f, tabY, 10.0f, greenTabColor)
+            DDrawText("B", tabX + 82.0f, tabY, 10.0f, blueTabColor)
+            selectedTabX: float = tabX
+            selectedTabW: float = 24.0f
+            if editorCurveChannel = 1 then
+                selectedTabX = tabX + 40.0f
+                selectedTabW = 12.0f
+            elif editorCurveChannel = 2 then
+                selectedTabX = tabX + 60.0f
+                selectedTabW = 12.0f
+            elif editorCurveChannel = 3 then
+                selectedTabX = tabX + 80.0f
+                selectedTabW = 12.0f
+            end
+            DDrawLine(selectedTabX, hy + 22.0f, selectedTabX + selectedTabW, hy + 22.0f, 2.0f, d2dgui_theme.accent)
+        else
+            DDrawText("LUMINANCE", hx + panelW - 82.0f, hy + 8.0f, 9.0f, d2dgui_theme.textSecondary)
+            editorCurveChannel = 0
+        end
+
+        mx: float = (float)DGetMouseX()
+        my: float = (float)DGetMouseY()
+        if colorImage And my >= hy + 2.0f And my <= hy + 26.0f And DIsMouseButtonPressed(0) then
+            if mx >= tabX And mx < tabX + 34.0f then
+                editorCurveChannel = 0
+                self.activeCurvePoint = -1
+            elif mx >= tabX + 36.0f And mx < tabX + 56.0f then
+                editorCurveChannel = 1
+                self.activeCurvePoint = -1
+            elif mx >= tabX + 56.0f And mx < tabX + 76.0f then
+                editorCurveChannel = 2
+                self.activeCurvePoint = -1
+            elif mx >= tabX + 76.0f And mx <= tabX + 100.0f then
+                editorCurveChannel = 3
+                self.activeCurvePoint = -1
+            end
+        end
+        selectedCurve: float* = &editorCurve[0]
+        curveColor: D2DColor = DRGBA(245, 245, 248, 255)
+        if editorCurveChannel = 1 then
+            selectedCurve = &editorRedCurve[0]
+            curveColor = DRGBA(255, 75, 95, 255)
+        elif editorCurveChannel = 2 then
+            selectedCurve = &editorGreenCurve[0]
+            curveColor = DRGBA(65, 235, 125, 255)
+        elif editorCurveChannel = 3 then
+            selectedCurve = &editorBlueCurve[0]
+            curveColor = DRGBA(80, 145, 255, 255)
+        end
+        insideChart: int = mx >= chartX And mx <= chartX + chartW And my >= chartY And my <= chartY + chartH
+        if insideChart And DIsMouseButtonPressed(0) then
+            WorkbenchCheckpointEditor()
+            normalizedX: float = WorkbenchClamp((mx - chartX) / chartW, 0.0f, 1.0f)
+            self.activeCurvePoint = min(4, max(0, (int)(normalizedX * 4.0f + 0.5f)))
+        end
+        if self.activeCurvePoint >= 0 then
+            if DIsMouseButtonDown(0) then
+                point: int = self.activeCurvePoint
+                value: float = WorkbenchClamp(1.0f - (my - chartY) / chartH, 0.0f, 1.0f)
+                minimum: float = point > 0 ? selectedCurve[point - 1] : 0.0f
+                maximum: float = point < 4 ? selectedCurve[point + 1] : 1.0f
+                value = WorkbenchClamp(value, minimum, maximum)
+                if value <> selectedCurve[point] then
+                    selectedCurve[point] = value
+                    previewDirty = 1
+                end
+            else
+                self.activeCurvePoint = -1
+            end
+        end
+        previousCurveX: float = chartX
+        previousCurveY: float = chartY + chartH - selectedCurve[0] * chartH
+        curveSample: int = 1
+        while curveSample <= 64
+            curveInput: float = (float)curveSample / 64.0f
+            curveOutput: float = AstroApplyMasterCurve(curveInput, selectedCurve)
+            curveX: float = chartX + curveInput * chartW
+            curveY: float = chartY + chartH - curveOutput * chartH
+            DDrawLine(previousCurveX, previousCurveY, curveX, curveY, 2.2f, curveColor)
+            previousCurveX = curveX
+            previousCurveY = curveY
+            curveSample += 1
+        end
+        pointIndex: int = 0
+        while pointIndex < 5
+            pointX: float = chartX + ((float)pointIndex / 4.0f) * chartW
+            pointY: float = chartY + chartH - selectedCurve[pointIndex] * chartH
+            pointColor: D2DColor = pointIndex = self.activeCurvePoint ? d2dgui_theme.accent : curveColor
+            DDrawCircle(pointX, pointY, 5.0f, pointColor)
+            DDrawCircleLines(pointX, pointY, 6.0f, 1.0f, d2dgui_theme.bgMain)
+            pointIndex += 1
+        end
+    end
+
+    sub Draw()
+        if self.visible = 0 then return
+        WorkbenchPollEditorShortcuts()
+        WorkbenchResponsiveLayout()
+        WorkbenchPollAutoJob()
+        if startupLoaded = 0 then
+            startupLoaded = 1
+        elif startupLoaded = 1 then
+            WorkbenchLoadStartup()
+        end
+        if previewNeedsFullQuality And !DIsMouseButtonDown(0) then previewDirty = 1
+        if previewDirty then WorkbenchBuildPreview()
+        if viewportViewMode = 1 And comparisonPreviewDirty then WorkbenchBuildComparisonPreview()
+        if textureDirty then self.RefreshTexture()
+        if comparisonTextureDirty then self.RefreshBeforeTexture()
+        DDrawRectangleRounded(self.x, self.y, self.w, self.h, 0.010f, d2dgui_theme.bgPanel)
+        DDrawRectangleRoundedLines(self.x, self.y, self.w, self.h, 0.010f, 1.0f, d2dgui_theme.border)
+        #DDrawRectangleRounded(self.x, self.y, self.w, self.h, d2dgui_theme.panelRadius, d2dgui_theme.bgPanel)
+        #DDrawRectangleRoundedLines(self.x, self.y, self.w, self.h, d2dgui_theme.panelRadius, 1.0f, d2dgui_theme.border)
+        DDrawText(self.caption, self.x + 14.0f, self.y + 10.0f, 11.0f, d2dgui_theme.textSecondary)
+        drawX: float = self.x + 8.0f
+        drawY: float = self.y + 34.0f
+        drawW: float = self.w - 16.0f
+        drawH: float = self.h - 42.0f
+        self.EnsureBackgroundAssets()
+        dt: float = DGetFrameTime()
+        if dt < 0.0f Or dt > 0.1f then dt = 0.016f
+        self.backgroundTime += dt
+        DPushClipRect(drawX, drawY, drawW, drawH)
+        if self.backgroundShader <> NULL then
+            resolution: float[2] = [drawW, drawH]
+            DSetShaderValue(self.backgroundShader, "resolution", resolution, SHADER_UNIFORM_VEC2)
+            DSetShaderValue(self.backgroundShader, "time", &self.backgroundTime, SHADER_UNIFORM_FLOAT)
+            DDrawShaderRectangle(self.backgroundShader, drawX, drawY, drawW, drawH)
+        else
+            DDrawRectangle(drawX, drawY, drawW, drawH, d2dgui_theme.bgMain)
+        end
+        if self.texture <> NULL And self.ambientImageShader <> NULL then
+            outputResolution: float[2] = [drawW, drawH]
+            sourceResolution: float[2] = [(float)self.texture.width, (float)self.texture.height]
+            DSetShaderValue(self.ambientImageShader, "outputResolution", outputResolution, SHADER_UNIFORM_VEC2)
+            DSetShaderValue(self.ambientImageShader, "sourceResolution", sourceResolution, SHADER_UNIFORM_VEC2)
+            DDrawShaderTexture(self.ambientImageShader, self.texture, drawX, drawY, drawW, drawH)
+        end
+        DPopClip()
+        self.HandleInput(drawX, drawY, drawW, drawH)
+        if self.texture <> NULL And g_processor <> NULL then
+            editTexture: D2DBitmap* = showClippingWarnings And self.clippingTexture <> NULL ? self.clippingTexture : self.texture
+            if viewportViewMode = 1 And self.beforeTexture <> NULL then
+                dividerW: float = 2.0f
+                paneGap: float = 8.0f
+                paneW: float = (drawW - paneGap - dividerW) * 0.5f
+                afterX: float = drawX + paneW + paneGap + dividerW
+                self.DrawImagePane(self.beforeTexture, drawX, drawY, paneW, drawH, "BEFORE", 0, 0)
+                self.DrawImagePane(editTexture, afterX, drawY, paneW, drawH, "AFTER", 1, 1)
+                DDrawRectangle(drawX + paneW + paneGap * 0.5f, drawY, dividerW, drawH, DRGBA(88, 160, 164, 190))
+            else
+                self.DrawImagePane(editTexture, drawX, drawY, drawW, drawH, "EDIT", 1, 1)
+            end
+            DPushClipRect(drawX, drawY, drawW, drawH)
+            if showClippingWarnings then
+                DDrawRectangle(drawX + 10.0f, drawY + 10.0f, 244.0f, 24.0f, d2dgui_theme.bgPanel)
+                DDrawCircle(drawX + 22.0f, drawY + 22.0f, 4.0f, DRGBA(24, 92, 255, 255))
+                DDrawText("SHADOWS", drawX + 31.0f, drawY + 16.0f, 9.0f, d2dgui_theme.textSecondary)
+                DDrawCircle(drawX + 112.0f, drawY + 22.0f, 4.0f, DRGBA(255, 42, 28, 255))
+                DDrawText("HIGHLIGHTS CLIPPED", drawX + 121.0f, drawY + 16.0f, 9.0f, d2dgui_theme.textSecondary)
+            end
+            zoomText: char[96]
+            sprintf(zoomText, "ZOOM %.0f%%  /  DRAG TO PAN  /  WHEEL TO ZOOM", (double)(self.zoom * 100.0f))
+            DDrawRectangle(drawX + drawW - 290.0f, drawY + drawH - 31.0f, 280.0f, 22.0f, d2dgui_theme.bgPanel)
+            DDrawText(zoomText, drawX + drawW - 280.0f, drawY + drawH - 26.0f, 9.0f, d2dgui_theme.textSecondary)
+            DPopClip()
+        else
+            DDrawText("OPEN A SEESTAR FITS FILE", drawX + 28.0f, drawY + 34.0f, 22.0f, d2dgui_theme.textPrimary)
+            DDrawText("8/16/32-bit integer and 32-bit float FITS images are supported.", drawX + 28.0f, drawY + 70.0f, 12.0f, d2dgui_theme.textSecondary)
+        end
+    end
+
+    sub Shutdown()
+        if self.texture <> NULL then
+            D2D_ReleaseBitmap(self.texture)
+            self.texture = NULL
+        end
+        if self.beforeTexture <> NULL then
+            D2D_ReleaseBitmap(self.beforeTexture)
+            self.beforeTexture = NULL
+        end
+        if self.clippingTexture <> NULL then
+            D2D_ReleaseBitmap(self.clippingTexture)
+            self.clippingTexture = NULL
+        end
+        if self.backgroundShader <> NULL then
+            DUnloadShader(self.backgroundShader)
+            self.backgroundShader = NULL
+        end
+        if self.ambientImageShader <> NULL then
+            DUnloadShader(self.ambientImageShader)
+            self.ambientImageShader = NULL
+        end
+    end
+
+    property char* Caption
+        get: return self.caption
+        set: strncpy(self.caption, value, 63)
+    end
+    property char* Text
+        get: return self.caption
+        set: strncpy(self.caption, value, 63)
+    end
+    property float Left
+        get: return self.x
+        set: self.x = value
+    end
+    property float Top
+        get: return self.y
+        set: self.y = value
+    end
+    property float Width
+        get: return self.w
+        set: self.w = value
+    end
+    property float Height
+        get: return self.h
+        set: self.h = value
+    end
+    property int Visible
+        get: return self.visible
+        set: self.visible = value
+    end
+end
+
+sub D2DAstroViewport_Draw(sender: void*)
+    control: D2DAstroViewport* = (D2DAstroViewport*)sender
+    if control <> NULL then control.Draw()
+end
+
+function NewD2DAstroViewport(frm: D2DForm*, caption: char*, x: float, y: float, w: float, h: float) -> D2DAstroViewport*
+    control: D2DAstroViewport* = New D2DAstroViewport()
+    id: int = frm.AddControl(D2DGUI_CTRL_CUSTOM, (void*)control)
+    control.controlID = id
+    control.parentForm = (void*)frm
+    control.x = x
+    control.y = y
+    control.w = w
+    control.h = h
+    if caption <> NULL then strncpy(control.caption, caption, 63)
+    D2DSetCustomControlDraw(frm, id, (void*)D2DAstroViewport_Draw)
+    return control
+end
+
+sub WorkbenchSyncOptionsPanel()
+    optionsPanel.BlackPoint = editorBlack
+    optionsPanel.WhitePoint = editorWhite
+    optionsPanel.GammaValue = editorGamma
+    optionsPanel.StretchValue = editorStretch
+    optionsPanel.SaturationValue = editorSaturation
+    optionsPanel.ContrastValue = editorContrast
+    optionsPanel.WarmthValue = editorWarmth
+    optionsPanel.WhiteBalanceValue = editorWhiteBalance
+    optionsPanel.HighlightsValue = editorHighlights
+    optionsPanel.SharpenValue = editorSharpen
+    optionsPanel.ShadowsValue = editorShadows
+    optionsPanel.RedValue = editorRed
+    optionsPanel.GreenValue = editorGreen
+    optionsPanel.BlueValue = editorBlue
+    optionsPanel.SigmaValue = stackSigma
+    optionsPanel.Int16Fits = fitsExportInt16
+    optionsPanel.RotationQuarterTurns = editorRotationQuarterTurns
+    optionsPanel.FlipHorizontal = flipHorizontal
+    optionsPanel.FlipVertical = flipVertical
+    optionsPanel.ShowHistogram = showHistogram
+    optionsPanel.ShowClippingWarnings = showClippingWarnings
+    optionsPanel.NeutralBackground = editorNeutralBackground
+    optionsPanel.ExtractBackground = editorExtractBackground
+    optionsPanel.LightPollutionValue = editorLightPollution
+    optionsPanel.Hyperbolic = editorHyperbolicStretch
+    optionsPanel.DenoiseValue = editorDenoise
+    optionsPanel.DetailValue = editorDetail
+    optionsPanel.TrailsValue = editorTrails
+    optionsPanel.StarProtectionValue = editorStarProtection
+    optionsPanel.StarReductionValue = editorStarReduction
+    optionsPanel.ViewMode = viewportViewMode
+    WorkbenchUpdateCropInfo()
+    optionsPanel.CropEnabled = editorCropEnabled
+    optionsPanel.CropAspect = editorCropAspect
+    optionsPanel.CropText = &cropInfoStorage[0]
+    optionsPanel.QualityText = qualityMessage
+    optionsPanel.RangeText = rangeMessage
+    optionsPanel.SessionObjectText = objectMessage
+    optionsPanel.SessionFileText = fileMessage
+    optionsPanel.SessionCaptureText = captureMessage
+    optionsPanel.SessionCoordinateText = coordinateMessage
+    optionsPanel.SessionSensorText = sensorMessage
+    optionsPanel.SessionFolderText = autoFolderMessage
+    optionsPanel.SessionAutoJobText = autoJobMessage
+    optionsPanel.SessionProgress = autoProgressValue
+    optionsPanel.SessionDrizzle = stackDrizzleScale
+end
+
+sub WorkbenchOptionsPanelChanged(sender: void*)
+    panel: AstroOptionsPanel* = (AstroOptionsPanel*)sender
+    if panel = NULL then return
+    changedOption: int = panel.ChangedOption
+    if changedOption = ASTRO_SESSION_ACTION_OPEN_FITS then
+        WorkbenchOpenFits()
+        return
+    elif changedOption = ASTRO_SESSION_ACTION_SELECT_FOLDER then
+        WorkbenchSelectAutoFolder()
+        return
+    elif changedOption = ASTRO_SESSION_ACTION_AUTO_STACK then
+        WorkbenchStartAutoJob()
+        return
+    elif changedOption = ASTRO_SESSION_CHANGED_DRIZZLE then
+        stackDrizzleScale = panel.SessionDrizzle
+        return
+    elif changedOption = ASTRO_SESSION_ACTION_CLOSE then
+        DRequestClose()
+        return
+    end
+    if (changedOption >= ASTRO_EDITOR_CHANGED_BLACK_WHITE And changedOption <= ASTRO_EDITOR_ACTION_RESET And changedOption <> ASTRO_EDITOR_CHANGED_SIGMA) Or changedOption = ASTRO_OPTIONS_CHANGED_CROP_ENABLED Or changedOption = ASTRO_OPTIONS_CHANGED_CROP_ASPECT Or changedOption = ASTRO_OPTIONS_CHANGED_CLIPPING_WARNINGS Or changedOption = ASTRO_OPTIONS_CHANGED_STAR_PROTECTION Or changedOption = ASTRO_OPTIONS_CHANGED_STAR_REDUCTION Or changedOption = ASTRO_OPTIONS_CHANGED_WARMTH Or changedOption = ASTRO_OPTIONS_CHANGED_WHITE_BALANCE Or changedOption = ASTRO_OPTIONS_CHANGED_HIGHLIGHTS Or changedOption = ASTRO_OPTIONS_CHANGED_SHARPEN Or changedOption = ASTRO_OPTIONS_CHANGED_SHADOWS Or changedOption = ASTRO_OPTIONS_CHANGED_CONTRAST Or changedOption = ASTRO_EDITOR_ACTION_RESET_CROP Or changedOption = ASTRO_EDITOR_ACTION_APPLY_CROP Or changedOption = ASTRO_OPTIONS_CHANGED_VIEW_MODE then WorkbenchCheckpointEditor()
+    if changedOption = ASTRO_EDITOR_ACTION_AUTO_STRETCH then
+        WorkbenchAutoStretch()
+        return
+    elif changedOption = ASTRO_EDITOR_ACTION_RESET then
+        WorkbenchResetEditor()
+        return
+    elif changedOption = ASTRO_EDITOR_ACTION_FIT_VIEW then
+        viewport.ResetView()
+        return
+    elif changedOption = ASTRO_EDITOR_ACTION_EXPORT_PNG then
+        WorkbenchExportPng()
+        return
+    elif changedOption = ASTRO_EDITOR_ACTION_SAVE_FITS then
+        WorkbenchSaveFits()
+        return
+    elif changedOption = ASTRO_EDITOR_ACTION_RESET_CROP then
+        editorCropApplied = 0
+        editorCropEnabled = 0
+        editorCropLeft = 0.0f
+        editorCropTop = 0.0f
+        editorCropRight = 1.0f
+        editorCropBottom = 1.0f
+        editorCropAspect = 0
+        WorkbenchUpdateCropInfo()
+        optionsPanel.CropEnabled = 0
+        optionsPanel.CropAspect = 0
+        optionsPanel.CropText = &cropInfoStorage[0]
+        viewport.ResetView()
+        previewDirty = 1
+        comparisonPreviewDirty = 1
+        WorkbenchSetStatus("Crop reset to the full image", 0)
+        return
+    elif changedOption = ASTRO_EDITOR_ACTION_APPLY_CROP then
+        if !editorCropEnabled then
+            WorkbenchSetStatus("Enable crop and adjust the rectangle before applying", 1)
+            return
+        end
+        editorCropApplied = 1
+        editorCropEnabled = 0
+        optionsPanel.CropEnabled = 0
+        WorkbenchUpdateCropInfo()
+        optionsPanel.CropText = &cropInfoStorage[0]
+        viewport.ResetView()
+        previewDirty = 1
+        comparisonPreviewDirty = 1
+        WorkbenchSetStatus("Crop applied to preview and PNG export", 0)
+        return
+    elif changedOption = ASTRO_OPTIONS_CHANGED_VIEW_MODE then
+        viewportViewMode = panel.ViewMode
+        if viewportViewMode = 1 then comparisonPreviewDirty = 1
+        viewport.ResetView()
+        WorkbenchSetStatus(viewportViewMode = 1 ? "Side-by-side baseline comparison enabled" : "Single-image editor view enabled", 0)
+        return
+    elif changedOption = ASTRO_OPTIONS_CHANGED_CROP_ASPECT then
+        editorCropAspect = panel.CropAspect
+        if editorCropAspect > 0 then
+            editorCropEnabled = 1
+            editorCropApplied = 0
+            panel.CropEnabled = 1
+            WorkbenchApplyCropAspect()
+        end
+        WorkbenchUpdateCropInfo()
+        panel.CropText = &cropInfoStorage[0]
+        previewDirty = 1
+        comparisonPreviewDirty = 1
+        WorkbenchSetStatus(editorCropAspect = 0 ? "Crop aspect set to free" : "Crop aspect locked / drag edges, corners, or center", 0)
+        return
+    end
+    editorBlack = panel.BlackPoint
+    editorWhite = panel.WhitePoint
+    editorGamma = panel.GammaValue
+    editorStretch = panel.StretchValue
+    editorSaturation = panel.SaturationValue
+    editorContrast = panel.ContrastValue
+    editorRed = panel.RedValue
+    editorGreen = panel.GreenValue
+    editorBlue = panel.BlueValue
+    if editorRed < 0.01f And editorGreen < 0.01f And editorBlue < 0.01f then
+        editorRed = 1.0f
+        editorGreen = 1.0f
+        editorBlue = 1.0f
+    end
+    editorWarmth = panel.WarmthValue
+    editorWhiteBalance = panel.WhiteBalanceValue
+    editorHighlights = panel.HighlightsValue
+    editorSharpen = panel.SharpenValue
+    editorShadows = panel.ShadowsValue
+    stackSigma = panel.SigmaValue
+    editorRotationQuarterTurns = panel.RotationQuarterTurns
+    flipHorizontal = panel.FlipHorizontal
+    flipVertical = panel.FlipVertical
+    showHistogram = panel.ShowHistogram
+    showClippingWarnings = panel.ShowClippingWarnings
+    editorNeutralBackground = panel.NeutralBackground
+    editorExtractBackground = panel.ExtractBackground
+    editorLightPollution = panel.LightPollutionValue
+    editorHyperbolicStretch = panel.Hyperbolic
+    editorDenoise = panel.DenoiseValue
+    editorDetail = panel.DetailValue
+    editorTrails = panel.TrailsValue
+    editorStarProtection = panel.StarProtectionValue
+    editorStarReduction = panel.StarReductionValue
+    editorCropEnabled = panel.CropEnabled
+    if changedOption = ASTRO_OPTIONS_CHANGED_EXTRACT_BACKGROUND And editorExtractBackground And editorLightPollution <= 0.0f then
+        editorLightPollution = 0.5f
+        panel.LightPollutionValue = editorLightPollution
+    elif changedOption = ASTRO_OPTIONS_CHANGED_LIGHT_POLLUTION And editorLightPollution > 0.0f And !editorExtractBackground then
+        editorExtractBackground = 1
+        panel.ExtractBackground = 1
+    end
+    if changedOption = ASTRO_OPTIONS_CHANGED_CROP_ENABLED then
+        if editorCropEnabled And editorCropApplied then
+            editorCropApplied = 0
+            previewDirty = 1
+            comparisonPreviewDirty = 1
+            viewport.ResetView()
+        end
+        if editorCropEnabled And editorCropLeft <= 0.0f And editorCropTop <= 0.0f And editorCropRight >= 1.0f And editorCropBottom >= 1.0f then
+            editorCropLeft = 0.08f
+            editorCropTop = 0.08f
+            editorCropRight = 0.92f
+            editorCropBottom = 0.92f
+        end
+        WorkbenchUpdateCropInfo()
+        panel.CropText = &cropInfoStorage[0]
+        WorkbenchSetStatus(editorCropEnabled ? "Crop handles enabled / drag edges, corners, or center" : "Crop disabled / full image will export", 0)
+        return
+    elif changedOption = ASTRO_OPTIONS_CHANGED_CLIPPING_WARNINGS then
+        textureDirty = 1
+        WorkbenchSetStatus(showClippingWarnings ? "Clipping warnings enabled / blue shadows, red highlights" : "Clipping warnings disabled", 0)
+        return
+    elif changedOption = ASTRO_OPTIONS_CHANGED_STAR_PROTECTION then
+        WorkbenchEditorChanged()
+        WorkbenchSetStatus("Star Protect preserves masked stars from Denoise, Detail, Trails, and Star Reduce", 0)
+        return
+    elif changedOption = ASTRO_OPTIONS_CHANGED_STAR_REDUCTION then
+        WorkbenchEditorChanged()
+        WorkbenchSetStatus("Star Reduce tightens masked stellar cores and halos", 0)
+        return
+    end
+    if changedOption = ASTRO_EDITOR_CHANGED_BLACK_WHITE then
+        WorkbenchToneWindowChanged()
+        return
+    elif changedOption = ASTRO_OPTIONS_CHANGED_INT16_EXPORT then
+        fitsExportInt16 = optionsPanel.Int16Fits
+        WorkbenchSetStatus(fitsExportInt16 ? "INT16 FITS export enabled / scaled with BSCALE+BZERO" : "FLOAT32 FITS export enabled", 0)
+        return
+    elif changedOption = ASTRO_EDITOR_CHANGED_SIGMA then
+        WorkbenchStackSigmaChanged()
+        return
+    end
+    if changedOption = ASTRO_OPTIONS_CHANGED_ROTATION then
+        if editorCropAspect > 0 then WorkbenchApplyCropAspect()
+        viewport.ResetView()
+        WorkbenchUpdateCropInfo()
+    end
+    if changedOption = ASTRO_OPTIONS_CHANGED_ROTATION Or changedOption = ASTRO_OPTIONS_CHANGED_FLIP_HORIZONTAL Or changedOption = ASTRO_OPTIONS_CHANGED_FLIP_VERTICAL then comparisonPreviewDirty = 1
+    if changedOption = ASTRO_OPTIONS_CHANGED_HISTOGRAM then return
+    if changedOption = ASTRO_OPTIONS_CHANGED_NEUTRAL_BACKGROUND And g_processor <> NULL And g_image <> NULL And g_image.loaded then
+        if editorNeutralBackground then
+            g_processor.SuggestRenderedBalance(512, editorBlack, editorWhite, editorGamma, editorStretch)
+        end
+    end
+    if changedOption = ASTRO_OPTIONS_CHANGED_WHITE_BALANCE And g_processor <> NULL And g_image <> NULL And g_image.loaded then
+        g_processor.SuggestRenderedBalance(512, editorBlack, editorWhite, editorGamma, editorStretch)
+    end
+    WorkbenchEditorChanged()
+end
+
+class D2DWorkbenchTitleBar
+    controlID: int
+    parentForm: void*
+    x: float
+    y: float
+    w: float
+    h: float
+    caption: char[64]
+    visible: int
+
+    sub __init__()
+        self.controlID = 0
+        self.parentForm = NULL
+        self.x = 0.0f
+        self.y = 0.0f
+        self.w = 1600.0f
+        self.h = (float)WORKBENCH_TITLEBAR_HEIGHT
+        self.visible = 1
+        memset(self.caption, 0, 64)
+    end
+
+    sub Draw()
+        if !self.visible then return
+        screenW: float = (float)DGetScreenWidth()
+        buttonW: float = 46.0f
+        buttonStart: float = screenW - buttonW * 3.0f
+        DClearAllTitleBarClientRects()
+        DAddTitleBarClientRect(210, 0, 174, WORKBENCH_TITLEBAR_HEIGHT)
+        DAddTitleBarClientRect((int)buttonStart, 0, (int)(buttonW * 3.0f), WORKBENCH_TITLEBAR_HEIGHT)
+        DDrawRectangle(0.0f, 0.0f, screenW, (float)WORKBENCH_TITLEBAR_HEIGHT, d2dgui_theme.bgPanel)
+        DDrawLine(0.0f, (float)WORKBENCH_TITLEBAR_HEIGHT - 1.0f, screenW, (float)WORKBENCH_TITLEBAR_HEIGHT - 1.0f, 1.0f, d2dgui_theme.border)
+        DDrawRectangleRounded(12.0f, 9.0f, 20.0f, 20.0f, 0.18f, d2dgui_theme.accentDim)
+        DDrawCircleLines(22.0f, 19.0f, 5.0f, 1.5f, d2dgui_theme.textPrimary)
+        DDrawText("SeeStar Workbench", 42.0f, 12.0f, 11.0f, d2dgui_theme.textPrimary)
+        mx: float = (float)DGetMouseX()
+        my: float = (float)DGetMouseY()
+        menuLabels: char*[3] = ["File", "Edit", "View"]
+        menuX: float = 210.0f
+        menuIndex: int = 0
+        while menuIndex < 3
+            menuW: float = 58.0f
+            menuHot: int = mx >= menuX And mx < menuX + menuW And my >= 0.0f And my < (float)WORKBENCH_TITLEBAR_HEIGHT
+            if menuHot Or workbenchMenuOpen = menuIndex then
+                menuColor: D2DColor = workbenchMenuOpen = menuIndex ? d2dgui_theme.accentDim : d2dgui_theme.menuHover
+                DDrawRectangle(menuX, 0.0f, menuW, (float)WORKBENCH_TITLEBAR_HEIGHT, menuColor)
+            end
+            menuTextColor: D2DColor = workbenchMenuOpen = menuIndex ? d2dgui_theme.accent : d2dgui_theme.textPrimary
+            DDrawText(menuLabels[menuIndex], menuX + 12.0f, 12.0f, 11.0f, menuTextColor)
+            menuX += menuW
+            menuIndex += 1
+        end
+        if workbenchMenuOpen >= 0 And DIsKeyPressed(D2DGUI_KEY_ESCAPE) then
+            workbenchMenuOpen = -1
+            workbenchMenuHovered = -1
+        end
+        if DIsMouseButtonPressed(0) then
+            clickedMenu: int = -1
+            if my >= 0.0f And my < (float)WORKBENCH_TITLEBAR_HEIGHT And mx >= 210.0f And mx < 384.0f then clickedMenu = min(2, max(0, (int)((mx - 210.0f) / 58.0f)))
+            if clickedMenu >= 0 then
+                if workbenchMenuOpen = clickedMenu then
+                    workbenchMenuOpen = -1
+                else
+                    workbenchMenuOpen = clickedMenu
+                end
+                workbenchMenuHovered = -1
+            elif workbenchMenuOpen >= 0 And mx >= 210.0f + (float)workbenchMenuOpen * 58.0f And mx < 210.0f + (float)workbenchMenuOpen * 58.0f + WorkbenchTitleMenuWidth(workbenchMenuOpen) And my >= (float)WORKBENCH_TITLEBAR_HEIGHT + 4.0f And my < (float)WORKBENCH_TITLEBAR_HEIGHT + 128.0f then
+                clickedItem: int = min(3, max(0, (int)((my - (float)WORKBENCH_TITLEBAR_HEIGHT - 4.0f) / 31.0f)))
+                workbenchMenuCommand = 1 + workbenchMenuOpen * 10 + clickedItem
+                workbenchMenuOpen = -1
+                workbenchMenuHovered = -1
+            elif workbenchMenuOpen >= 0 then
+                workbenchMenuOpen = -1
+                workbenchMenuHovered = -1
+            end
+        elif workbenchMenuOpen >= 0 And my >= 0.0f And my < (float)WORKBENCH_TITLEBAR_HEIGHT And mx >= 210.0f And mx < 384.0f then
+            workbenchMenuOpen = min(2, max(0, (int)((mx - 210.0f) / 58.0f)))
+        end
+        hovered: int = -1
+        if my >= 0.0f And my < (float)WORKBENCH_TITLEBAR_HEIGHT And mx >= buttonStart then hovered = min(2, max(0, (int)((mx - buttonStart) / buttonW)))
+        if hovered >= 0 then
+            hoverColor: D2DColor = hovered = 2 ? DRGBA(196, 43, 54, 255) : d2dgui_theme.menuHover
+            DDrawRectangle(buttonStart + (float)hovered * buttonW, 0.0f, buttonW, (float)WORKBENCH_TITLEBAR_HEIGHT, hoverColor)
+        end
+        minimizeX: float = buttonStart + buttonW * 0.5f
+        DDrawLine(minimizeX - 5.0f, 20.0f, minimizeX + 5.0f, 20.0f, 1.2f, d2dgui_theme.textPrimary)
+        maximizeX: float = buttonStart + buttonW * 1.5f
+        if DIsWindowMaximized() then
+            DDrawRectangleLines(maximizeX - 4.0f, 14.0f, 9.0f, 8.0f, 1.0f, d2dgui_theme.textPrimary)
+            DDrawRectangleLines(maximizeX - 6.0f, 16.0f, 9.0f, 8.0f, 1.0f, d2dgui_theme.textPrimary)
+        else
+            DDrawRectangleLines(maximizeX - 5.0f, 14.0f, 10.0f, 10.0f, 1.0f, d2dgui_theme.textPrimary)
+        end
+        closeX: float = buttonStart + buttonW * 2.5f
+        DDrawLine(closeX - 5.0f, 14.0f, closeX + 5.0f, 24.0f, 1.2f, d2dgui_theme.textPrimary)
+        DDrawLine(closeX + 5.0f, 14.0f, closeX - 5.0f, 24.0f, 1.2f, d2dgui_theme.textPrimary)
+        if hovered >= 0 And DIsMouseButtonReleased(0) then
+            if hovered = 0 then
+                DMinimizeWindow()
+            elif hovered = 1 then
+                if DIsWindowMaximized() then
+                    DRestoreWindow()
+                else
+                    DMaximizeWindow()
+                end
+            else
+                DRequestClose()
+            end
+        end
+        if workbenchMenuOpen >= 0 then
+            menuOverlay.Visible = 1
+            menuOverlay.Left = 210.0f + (float)workbenchMenuOpen * 58.0f
+            menuOverlay.Top = (float)WORKBENCH_TITLEBAR_HEIGHT
+            menuOverlay.Width = WorkbenchTitleMenuWidth(workbenchMenuOpen)
+            menuOverlay.Height = 132.0f
+        else
+            menuOverlay.Visible = 0
+        end
+    end
+
+    property char* Caption
+        get: return self.caption
+        set: strncpy(self.caption, value, 63)
+    end
+    property char* Text
+        get: return self.caption
+        set: self.Caption = value
+    end
+    property float Left
+        get: return self.x
+        set: self.x = value
+    end
+    property float Top
+        get: return self.y
+        set: self.y = value
+    end
+    property float Width
+        get: return self.w
+        set: self.w = value
+    end
+    property float Height
+        get: return self.h
+        set: self.h = value
+    end
+    property int Visible
+        get: return self.visible
+        set: self.visible = value
+    end
+end
+
+class D2DWorkbenchMenuOverlay
+    controlID: int
+    parentForm: void*
+    x: float
+    y: float
+    w: float
+    h: float
+    caption: char[64]
+    visible: int
+
+    sub __init__()
+        self.visible = 0
+        memset(self.caption, 0, 64)
+    end
+
+    sub Draw()
+        if !self.visible Or workbenchMenuOpen < 0 then return
+        labels: char*[12] = ["📂 Open FITS...", "📤 Export PNG...", "💾 Save Stacked FITS...", "❌ Exit", "↩️ Undo", "↪️ Redo", "📦 Auto Stretch", "🏠 Reset Editor", "📓 Fit View", "📋 Edit View", "🖥️ Before | After", "📐 Histogram"]
+        shortcuts: char*[12] = ["Ctrl+O", "", "", "Alt+F4", "Ctrl+Z", "Ctrl+Y", "", "", "", "", "", ""]
+        menuX: float = 210.0f + (float)workbenchMenuOpen * 58.0f
+        menuY: float = (float)WORKBENCH_TITLEBAR_HEIGHT
+        menuW: float = WorkbenchTitleMenuWidth(workbenchMenuOpen)
+        menuH: float = 132.0f
+        DDrawRectangleRounded(menuX + 3.0f, menuY + 3.0f, menuW, menuH, 0.08f, DRGBA(0, 0, 0, 100))
+        DDrawRectangleRounded(menuX, menuY, menuW, menuH, 0.08f, d2dgui_theme.menuBg)
+        DDrawRectangleRoundedLines(menuX, menuY, menuW, menuH, 0.08f, 1.0f, d2dgui_theme.menuBorder)
+        mx: float = (float)DGetMouseX()
+        my: float = (float)DGetMouseY()
+        workbenchMenuHovered = -1
+        item: int = 0
+        while item < 4
+            rowY: float = menuY + 4.0f + (float)item * 31.0f
+            hot: int = mx >= menuX And mx < menuX + menuW And my >= rowY And my < rowY + 31.0f
+            if hot then
+                DDrawRectangleRounded(menuX + 4.0f, rowY + 1.0f, menuW - 8.0f, 29.0f, 0.10f, d2dgui_theme.menuHover)
+                workbenchMenuHovered = item
+            end
+            labelIndex: int = workbenchMenuOpen * 4 + item
+            textColor: D2DColor = hot ? d2dgui_theme.textPrimary : d2dgui_theme.textSecondary
+            if workbenchMenuOpen = 2 And ((item = 1 And viewportViewMode = 0) Or (item = 2 And viewportViewMode = 1) Or (item = 3 And showHistogram)) then textColor = d2dgui_theme.accent
+            DDrawText(labels[labelIndex], menuX + 12.0f, rowY + 7.0f, 12.0f, textColor)
+            if shortcuts[labelIndex][0] <> 0 then
+                shortcutW: float = DMeasureText(shortcuts[labelIndex], 10.0f)
+                DDrawText(shortcuts[labelIndex], menuX + menuW - shortcutW - 12.0f, rowY + 8.0f, 10.0f, d2dgui_theme.textSecondary)
+            end
+            item += 1
+        end
+    end
+
+    property char* Caption
+        get: return self.caption
+        set: strncpy(self.caption, value, 63)
+    end
+    property char* Text
+        get: return self.caption
+        set: self.Caption = value
+    end
+    property float Left
+        get: return self.x
+        set: self.x = value
+    end
+    property float Top
+        get: return self.y
+        set: self.y = value
+    end
+    property float Width
+        get: return self.w
+        set: self.w = value
+    end
+    property float Height
+        get: return self.h
+        set: self.h = value
+    end
+    property int Visible
+        get: return self.visible
+        set: self.visible = value
+    end
+end
+
+sub D2DWorkbenchMenuOverlay_Draw(sender: void*)
+    overlay: D2DWorkbenchMenuOverlay* = (D2DWorkbenchMenuOverlay*)sender
+    if overlay <> NULL then overlay.Draw()
+end
+
+function NewD2DWorkbenchMenuOverlay(frm: D2DForm*, caption: char*, x: float, y: float, w: float, h: float) -> D2DWorkbenchMenuOverlay*
+    overlay: D2DWorkbenchMenuOverlay* = New D2DWorkbenchMenuOverlay()
+    id: int = frm.AddControl(D2DGUI_CTRL_CUSTOM, (void*)overlay)
+    overlay.controlID = id
+    overlay.parentForm = (void*)frm
+    overlay.x = x
+    overlay.y = y
+    overlay.w = w
+    overlay.h = h
+    D2DSetCustomControlDraw(frm, id, (void*)D2DWorkbenchMenuOverlay_Draw)
+    return overlay
+end
+
+sub D2DWorkbenchTitleBar_Draw(sender: void*)
+    control: D2DWorkbenchTitleBar* = (D2DWorkbenchTitleBar*)sender
+    if control <> NULL then control.Draw()
+end
+
+function NewD2DWorkbenchTitleBar(frm: D2DForm*, caption: char*, x: float, y: float, w: float, h: float) -> D2DWorkbenchTitleBar*
+    control: D2DWorkbenchTitleBar* = New D2DWorkbenchTitleBar()
+    id: int = frm.AddControl(D2DGUI_CTRL_CUSTOM, (void*)control)
+    control.controlID = id
+    control.parentForm = (void*)frm
+    control.x = x
+    control.y = y
+    control.w = w
+    control.h = h
+    if caption <> NULL then control.Caption = caption
+    D2DSetCustomControlDraw(frm, id, (void*)D2DWorkbenchTitleBar_Draw)
+    return control
+end
+
+DirtyUI SeeStarWorkbenchWindow
+    title = "SeeStar Workbench - FITS editor and stacking workspace"
+    width = 1600
+    height = 950
+    theme = "modern-dark"
+    titlebar = client
+    titlebarHeight = 38
+    minimize = true
+    maximize = true
+    style = "flat"
+    visible = true
+
+    style smallerFont
+        FontSize = 9.0f
+        ForeColor = "#C8CDD6"
+    end
+
+    style darkerTextColor
+        FontSize = 12.0f
+       # ForeColor = "#b1aaaa67"
+    end
+
+    Custom("", type=D2DWorkbenchTitleBar, name=titleChrome, x=0, y=0, width=1600, height=38)
+
+    Custom("FITS IMAGE VIEWPORT", type=D2DAstroViewport, name=viewport, x=314, y=146, width=866, height=764)
+    Panel("", name=headerPanel, x=14, y=52, width=1572, height=80)
+    Text("SEESTAR", name=titleSeeStar, x=31, y=62, width=190, height=30, FontSize=25)
+    Text("WORKBENCH", name=titleWorkbench, x=31, y=89, width=220, height=28, FontSize=24)
+    Text("FITS EDITOR / QUALITY INSPECTOR / STACKING WORKSPACE", name=subtitleText, x=280, y=67, width=630, height=22, FontSize=13)
+    Text($statusMessage, name=statusText, x=280, y=97, width=850, height=20, FontSize=11)
+    Text("SEESTAR S50 DATA PIPELINE", name=pipelineText, x=1320, y=80, width=235, height=22, FontSize=11)
+
+    Panel("SESSION", name=sessionPanel, x=14, y=146, width=286, height=764)
+    Button("OPEN FITS", name=openButton, x=30, y=180, width=254, height=34)
+        on click
+            WorkbenchOpenFits()
+        end
+    end
+    Text($objectMessage, name=objectText, x=30, y=228, width=254, height=28, FontSize=15)
+    Text($fileMessage, name=fileText, x=30, y=262, width=254, height=44, FontSize=10)
+    Text("CAPTURE", name=captureHeading, x=30, y=318, width=100, height=18, FontSize=10)
+    Text($captureMessage, name=captureText, x=30, y=340, width=254, height=58, FontSize=10)
+    Text("COORDINATES", name=coordinateHeading, x=30, y=408, width=120, height=18, FontSize=10)
+    Text($coordinateMessage, name=coordinateText, x=30, y=430, width=254, height=46, FontSize=10)
+    Text("SENSOR", name=sensorHeading, x=30, y=488, width=100, height=18, FontSize=10)
+    Text($sensorMessage, name=sensorText, x=30, y=510, width=254, height=58, FontSize=10)
+    Text("AUTOMATIC STACKING", name=stackHeading, x=30, y=588, width=180, height=18, FontSize=11)
+    Text($autoFolderMessage, name=autoFolderText, x=30, y=614, width=254, height=32, FontSize=9)
+    Button("SELECT CAPTURE FOLDER...", name=selectFolderButton, x=30, y=652, width=254, height=30)
+        on click
+            WorkbenchSelectAutoFolder()
+        end
+    end
+    Text($queueMessage, name=queueText, x=-1000, y=-1000, width=1, height=1, visible=false)
+    Button("QUEUE CURRENT", name=queueButton, x=-1000, y=-1000, width=1, height=1, visible=false)
+        on click
+            WorkbenchQueueCurrent()
+        end
+    end
+    Button("CLEAR", name=clearQueueButton, x=-1000, y=-1000, width=1, height=1, visible=false)
+        on click
+            WorkbenchClearQueue()
+        end
+    end
+    Button("REGISTER + SIGMA STACK", name=stackButton, x=-1000, y=-1000, width=1, height=1, visible=false)
+        on click
+            WorkbenchStackQueue()
+        end
+    end
+    Toggle("2X DRIZZLE", name=drizzleToggle, x=30, y=690, width=48, height=24, checked=false, style=darkerTextColor)
+        on change
+            stackDrizzleScale = drizzleToggle.checked ? 2 : 1
+        end
+    end
+    Button("START AUTO STACK", name=autoStackButton, x=30, y=722, width=254, height=42)
+        on click
+            WorkbenchStartAutoJob()
+        end
+    end
+    Progress("AUTO STACK PROGRESS", name=autoProgressBar, x=30, y=774, width=254, height=26, value=$autoProgressValue, style=darkerTextColor)
+    Text($autoJobMessage, name=autoJobText, x=30, y=813, width=254, height=52, FontSize=9)
+    Text("CALIBRATION FRAMES", name=calibrationHeading, x=-1000, y=-1000, width=1, height=1, visible=false)
+    Button("DARK", name=darkButton, x=-1000, y=-1000, width=1, height=1, visible=false)
+        on click
+            WorkbenchLoadDark()
+        end
+    end
+    Button("FLAT", name=flatButton, x=-1000, y=-1000, width=1, height=1, visible=false)
+        on click
+            WorkbenchLoadFlat()
+        end
+    end
+    Button("CLEAR", name=clearCalibrationButton, x=-1000, y=-1000, width=1, height=1, visible=false)
+        on click
+            WorkbenchClearCalibration()
+        end
+    end
+    Text($calibrationMessage, name=calibrationText, x=-1000, y=-1000, width=1, height=1, visible=false)
+    Button("CLOSE", name=closeButton, x=30, y=872, width=254, height=32)
+        on click
+            SeeStarWorkbenchWindow.Visible = false
+        end
+    end
+
+    Custom("EDITOR", type=AstroOptionsPanel, name=optionsPanel, x=1194, y=146, width=392, height=764)
+    Custom("", type=D2DWorkbenchMenuOverlay, name=menuOverlay, x=0, y=0, width=1600, height=200)
+    StatusBar("SeeStar Workbench is starting", name=bottomStatus, height=25)
+end
+
+sub WorkbenchSettingsPath(outPath: char*, maxLen: int)
+    if outPath = NULL Or maxLen <= 0 then return
+    outPath[0] = 0
+!if defined(SH_TARGET_LINUX_X64)
+    strncpy(outPath, "SeeStarWorkbench.folder", maxLen - 1)
+!else
+    GetModuleFileName(NULL, outPath, maxLen - 1)
+    separator: char* = strrchr(outPath, 92)
+    if separator <> NULL then
+        strcpy(separator + 1, "SeeStarWorkbench.folder")
+    else
+        strncpy(outPath, "SeeStarWorkbench.folder", maxLen - 1)
+    end
+!endif
+    outPath[maxLen - 1] = 0
+end
+
+sub WorkbenchSetAutoFolder(path: char*)
+    memset(autoFolderStorage, 0, 512)
+    if path <> NULL then strncpy(autoFolderStorage, path, 511)
+    if autoFolderStorage[0] <> 0 then
+        autoFolderMessage = &autoFolderStorage[0]
+    else
+        autoFolderMessage = "No capture folder selected"
+    end
+    autoFolderText.Text = autoFolderMessage
+    optionsPanel.SessionFolderText = autoFolderMessage
+end
+
+sub WorkbenchLoadAutoFolder()
+    autoFolderInitialized = 1
+    settingsPath: char[512]
+    WorkbenchSettingsPath(settingsPath, 512)
+    fp: FILE* = fopen(settingsPath, "rb")
+    if fp = NULL then
+        WorkbenchSetAutoFolder(NULL)
+        return
+    end
+    path: char[512]
+    memset(path, 0, 512)
+    fgets(path, 512, fp)
+    fclose(fp)
+    length: int = strlen(path)
+    while length > 0 And (path[length - 1] = 10 Or path[length - 1] = 13)
+        length -= 1
+        path[length] = 0
+    end
+    WorkbenchSetAutoFolder(path)
+end
+
+sub WorkbenchSaveAutoFolder()
+    settingsPath: char[512]
+    WorkbenchSettingsPath(settingsPath, 512)
+    fp: FILE* = fopen(settingsPath, "wb")
+    if fp = NULL then return
+    fprintf(fp, "%s\n", &autoFolderStorage[0])
+    fclose(fp)
+end
+
+sub WorkbenchSelectAutoFolder()
+    selected: char[512]
+    memset(selected, 0, 512)
+    if !DialogSelectFolder(selected, 512, "Select the folder containing SeeStar FITS lights") then return
+    WorkbenchSetAutoFolder(selected)
+    WorkbenchSaveAutoFolder()
+    WorkbenchSetAutoMessage("READY ? press START to discover and stack every .fit file in this folder")
+    snprintf(statusStorage, 383, "Capture folder selected: %s", selected)
+    WorkbenchSetStatus(statusStorage, 0)
+end
+
+sub WorkbenchEnsureModels()
+    if autoFolderInitialized = 0 then WorkbenchLoadAutoFolder()
+    if knobTuningInitialized = 0 then
+        knobTuningInitialized = 1
+    end
+    if g_image = NULL then g_image = New FitsImage()
+    if g_processor = NULL then g_processor = New AstroImageProcessor()
+    if g_beforeProcessor = NULL then g_beforeProcessor = New AstroImageProcessor()
+    if g_editorHistory = NULL then g_editorHistory = New AstroEditorHistory()
+    if g_session = NULL then g_session = New AstroSession()
+    if g_stacker = NULL then g_stacker = New FitsMeanStacker()
+    if g_calibration = NULL then g_calibration = New AstroCalibrationSet()
+    if g_registeredStacker = NULL then g_registeredStacker = New RegisteredSigmaStacker()
+    if g_autoSelector = NULL then g_autoSelector = New AstroAutoStackSelector()
+    if g_autoJob = NULL then g_autoJob = New AstroAutoStackJob()
+end
+
+sub WorkbenchSetStatus(message: char*, isError: int)
+    safeStatus: char[384]
+    safeStatus[0] = 0
+    if message <> NULL then strncpy(safeStatus, message, 383)
+    safeStatus[383] = 0
+    memcpy(statusStorage, safeStatus, 384)
+    statusMessage = &statusStorage[0]
+    statusText.Text = statusMessage
+    bottomStatus.Text = statusMessage
+end
+
+function WorkbenchBaseName(path: char*) -> char*
+    if path = NULL then return ""
+    lastBack: char* = strrchr(path, 92)
+    lastSlash: char* = strrchr(path, 47)
+    if lastBack <> NULL And (lastSlash = NULL Or lastBack > lastSlash) then return lastBack + 1
+    if lastSlash <> NULL then return lastSlash + 1
+    return path
+end
+
+sub WorkbenchSyncMetadata()
+    if g_image = NULL Or !g_image.loaded then return
+    meta: FitsMetadata* = &g_image.meta
+    objectMessage = "UNNAMED FITS TARGET"
+    if strlen(&meta->objectName[0]) > 0 then objectMessage = &meta->objectName[0]
+    objectText.Text = objectMessage
+    snprintf(fileStorage, 319, "%s\n%d x %d x %d / BITPIX %d", WorkbenchBaseName(g_image.path), meta->width, meta->height, meta->channels, meta->bitpix)
+    fileMessage = &fileStorage[0]
+    fileText.Text = fileMessage
+    snprintf(captureStorage, 255, "%d source frames / %.1fs each\nTotal %.1fs / %s filter / gain %d", meta->stackCount, meta->exposure, meta->totalExposure, meta->filterName, meta->gain)
+    captureMessage = &captureStorage[0]
+    captureText.Text = captureMessage
+    snprintf(coordinateStorage, 255, "RA %.5f deg / DEC %.5f deg\nSite %.4f, %.4f", meta->ra, meta->dec, meta->siteLatitude, meta->siteLongitude)
+    coordinateMessage = &coordinateStorage[0]
+    coordinateText.Text = coordinateMessage
+    colorFormat: char* = &meta->bayerPattern[0]
+    if meta->channels >= 3 And meta->bayerPattern[0] = 0 then colorFormat = "RGB"
+    snprintf(sensorStorage, 255, "%.1f C / focus %d / pixel %.2fum\n%s / %s", meta->temperature, meta->focusPosition, meta->pixelSizeX, meta->instrument, colorFormat)
+    sensorMessage = &sensorStorage[0]
+    sensorText.Text = sensorMessage
+    optionsPanel.SessionObjectText = objectMessage
+    optionsPanel.SessionFileText = fileMessage
+    optionsPanel.SessionCaptureText = captureMessage
+    optionsPanel.SessionCoordinateText = coordinateMessage
+    optionsPanel.SessionSensorText = sensorMessage
+    snprintf(qualityStorage, 255, "Estimated stars %d\nMedian %.2f / clipped %.3f%%\nPreview %d x %d", g_processor.starEstimate, (double)g_processor.medianValue, (double)g_processor.clippedPercent, g_processor.outputWidth, g_processor.outputHeight)
+    qualityMessage = &qualityStorage[0]
+    optionsPanel.QualityText = qualityMessage
+    snprintf(rangeStorage, 255, "Range %.1f .. %.1f\nMean %.2f / sigma %.2f\nAuto window %.4f .. %.4f", (double)meta->dataMin, (double)meta->dataMax, meta->dataMean, meta->dataStdDev, (double)g_processor.suggestedBlack, (double)g_processor.suggestedWhite)
+    rangeMessage = &rangeStorage[0]
+    optionsPanel.RangeText = rangeMessage
+end
+
+sub WorkbenchSyncQueue()
+    sprintf(queueStorage, "STACK QUEUE %d / %d", g_session.stackCount, ASTRO_MAX_STACK_FILES)
+    queueMessage = &queueStorage[0]
+    queueText.Text = queueMessage
+end
+
+sub WorkbenchSyncCalibration()
+    darkName: char* = "none"
+    flatName: char* = "none"
+    if g_calibration <> NULL then
+        if g_calibration.darkPath[0] <> 0 then darkName = WorkbenchBaseName(g_calibration.darkPath)
+        if g_calibration.flatPath[0] <> 0 then flatName = WorkbenchBaseName(g_calibration.flatPath)
+    end
+    snprintf(calibrationStorage, 383, "DARK %s\nFLAT %s", darkName, flatName)
+    calibrationMessage = &calibrationStorage[0]
+    calibrationText.Text = calibrationMessage
+end
+
+
+sub WorkbenchFillRenderParams(p: AstroRenderParams*, backgroundRemoval: float, cropLeft: float, cropTop: float, cropRight: float, cropBottom: float)
+    if p = NULL then return
+    AstroInitRenderParams(p)
+    p->blackPoint = editorBlack
+    p->whitePoint = editorWhite
+    p->gammaValue = editorGamma
+    p->stretchValue = editorStretch
+    p->saturation = editorSaturation
+    p->redBalance = editorRed
+    p->greenBalance = editorGreen
+    p->blueBalance = editorBlue
+    p->flipVertical = flipVertical
+    p->flipHorizontal = flipHorizontal
+    p->neutralizeBackground = editorNeutralBackground
+    p->extractBackground = backgroundRemoval
+    p->stretchMode = editorHyperbolicStretch
+    p->denoiseStrength = editorDenoise
+    p->rotationQuarterTurns = editorRotationQuarterTurns
+    p->detailStrength = editorDetail
+    p->trailStrength = editorTrails
+    p->cropLeft = cropLeft
+    p->cropTop = cropTop
+    p->cropRight = cropRight
+    p->cropBottom = cropBottom
+    p->starProtection = editorStarProtection
+    p->starReduction = editorStarReduction
+    p->warmth = editorWarmth
+    p->whiteBalance = editorWhiteBalance
+    p->highlights = editorHighlights
+    p->sharpenStrength = editorSharpen
+    p->shadows = editorShadows
+    p->contrast = editorContrast
+end
+
+sub WorkbenchBuildPreview()
+    interacting: int = DIsMouseButtonDown(0)
+    now: double = DGetTime()
+    if interacting And previewLastBuildTime > 0.0 And now - previewLastBuildTime < 0.066 then return
+    previewDirty = 0
+    if g_processor = NULL Or g_image = NULL Or !g_image.loaded then return
+    previewMaximumDimension: int = interacting ? 320 : 1400
+    backgroundRemoval: float = editorExtractBackground ? editorLightPollution : 0.0f
+    cropL: float = editorCropApplied ? editorCropLeft : 0.0f
+    cropT: float = editorCropApplied ? editorCropTop : 0.0f
+    cropR: float = editorCropApplied ? editorCropRight : 1.0f
+    cropB: float = editorCropApplied ? editorCropBottom : 1.0f
+    rp: AstroRenderParams
+    WorkbenchFillRenderParams(&rp, backgroundRemoval, cropL, cropT, cropR, cropB)
+    if g_processor.BuildPreview(previewMaximumDimension, &rp) then
+        textureDirty = 1
+        previewLastBuildTime = now
+        previewNeedsFullQuality = interacting
+        WorkbenchSyncMetadata()
+    else
+        WorkbenchSetStatus("Preview allocation failed", 1)
+    end
+end
+
+sub WorkbenchSyncColorControls()
+    optionsPanel.RedValue = editorRed
+    optionsPanel.GreenValue = editorGreen
+    optionsPanel.BlueValue = editorBlue
+end
+
+function WorkbenchLoadFitsPath(path: char*) -> int
+    WorkbenchEnsureModels()
+    candidate: FitsImage* = New FitsImage()
+    if !candidate.Load(path) then
+        snprintf(statusStorage, 383, "FITS load failed: %s", candidate.error)
+        WorkbenchSetStatus(statusStorage, 1)
+        candidate.Clear()
+        delete candidate
+        return 0
+    end
+    if g_image <> NULL then
+        g_image.Clear()
+        delete g_image
+    end
+    g_image = candidate
+    g_processor.Attach(g_image)
+    g_beforeProcessor.Attach(g_image)
+    g_editorHistory.Clear()
+    comparisonPreviewDirty = 1
+    g_session.SetActive(path)
+    editorBlack = g_processor.suggestedBlack
+    editorWhite = g_processor.suggestedWhite
+    editorGamma = 1.0f
+    editorStretch = 28.0f
+    editorSaturation = 1.0f
+    editorContrast = 1.0f
+    editorWarmth = 0.0f
+    editorWhiteBalance = 0.0f
+    editorHighlights = 0.0f
+    editorSharpen = 0.0f
+    editorShadows = 0.0f
+    editorRed = 1.0f
+    editorGreen = 1.0f
+    editorBlue = 1.0f
+    editorNeutralBackground = 0
+    editorExtractBackground = 0
+    editorLightPollution = 0.0f
+    editorHyperbolicStretch = 0
+    editorDenoise = 0.0f
+    editorDetail = 0.0f
+    editorTrails = 0.0f
+    editorStarProtection = 0.0f
+    editorStarReduction = 0.0f
+    editorCropEnabled = 0
+    editorCropApplied = 0
+    editorCropLeft = 0.0f
+    editorCropTop = 0.0f
+    editorCropRight = 1.0f
+    editorCropBottom = 1.0f
+    editorCropAspect = 0
+    editorRotationQuarterTurns = 0
+    flipHorizontal = 0
+    flipVertical = 0
+    showHistogram = 1
+    showClippingWarnings = 0
+    viewportViewMode = 0
+    WorkbenchResetMasterCurve()
+    WorkbenchSyncOptionsPanel()
+    WorkbenchSyncColorControls()
+    viewport.ResetView()
+    previewDirty = 1
+    loadedMeta: FitsMetadata* = &g_image.meta
+    snprintf(statusStorage, 383, "Loaded %s / %d samples", WorkbenchBaseName(path), loadedMeta->sampleCount)
+    WorkbenchSetStatus(statusStorage, 0)
+    return 1
+end
+
+sub WorkbenchLoadStartup()
+    startupLoaded = 2
+    WorkbenchEnsureModels()
+    if WorkbenchLoadFitsPath("M42_SeeStar_stacked.fit") then return
+    WorkbenchSetStatus("Ready - use OPEN FITS to load a SeeStar image", 0)
+end
+
+sub WorkbenchOpenFits()
+    path: char[512]
+    if DialogOpenFile(path, 512, "Open SeeStar FITS image", "FITS images\0*.fit;*.fits;*.fts\0All files\0*.*\0\0") then WorkbenchLoadFitsPath(path)
+end
+
+sub WorkbenchEditorChanged()
+    if g_image <> NULL And g_image.loaded then
+        previewDirty = 1
+        WorkbenchSetStatus("Editor parameters changed / rebuilding preview", 0)
+    end
+end
+
+sub WorkbenchStackSigmaChanged()
+    stackSigma = optionsPanel.SigmaValue
+    snprintf(statusStorage, 383, "Stack sigma %.2f selected / applies when the next stack starts", (double)stackSigma)
+    WorkbenchSetStatus(statusStorage, 0)
+end
+
+sub WorkbenchToneWindowChanged()
+    editorBlack = optionsPanel.BlackPoint
+    editorWhite = optionsPanel.WhitePoint
+    if editorWhite < editorBlack + ASTRO_MIN_TONE_WINDOW then
+        if optionsPanel.ToneDragging = 1 then
+            editorBlack = max(0.0f, editorWhite - ASTRO_MIN_TONE_WINDOW)
+        else
+            editorWhite = min(1.0f, editorBlack + ASTRO_MIN_TONE_WINDOW)
+        end
+        optionsPanel.BlackPoint = editorBlack
+        optionsPanel.WhitePoint = editorWhite
+    end
+    optionsPanel.BlackPoint = editorBlack
+    optionsPanel.WhitePoint = editorWhite
+    WorkbenchEditorChanged()
+end
+
+function WorkbenchApplyAutoColor() -> int
+    if g_processor = NULL Or g_image = NULL Or !g_image.loaded then return 0
+    if !g_processor.SuggestRenderedBalance(512, editorBlack, editorWhite, editorGamma, editorStretch) then return 0
+    editorRed = g_processor.suggestedRedBalance
+    editorGreen = g_processor.suggestedGreenBalance
+    editorBlue = g_processor.suggestedBlueBalance
+    # Balances already neutralise the background; avoid double-applying Neutral BG gains.
+    editorNeutralBackground = 0
+    WorkbenchSyncOptionsPanel()
+    WorkbenchSyncColorControls()
+    return 1
+end
+
+sub WorkbenchAutoStretch()
+    if g_processor = NULL Or g_image = NULL Or !g_image.loaded then return
+    editorBlack = g_processor.suggestedBlack
+    editorWhite = g_processor.suggestedWhite
+    editorGamma = 1.0f
+    editorStretch = 28.0f
+    editorRed = 1.0f
+    editorGreen = 1.0f
+    editorBlue = 1.0f
+    editorSaturation = 1.0f
+    editorContrast = 1.0f
+    editorWarmth = 0.0f
+    editorWhiteBalance = 0.0f
+    WorkbenchSyncOptionsPanel()
+    optionsPanel.RedValue = 1.0f
+    optionsPanel.GreenValue = 1.0f
+    optionsPanel.BlueValue = 1.0f
+    previewDirty = 1
+    WorkbenchSetStatus("Auto stretch applied", 0)
+end
+
+sub WorkbenchResetEditor()
+    editorBlack = 0.0f
+    editorWhite = 1.0f
+    editorGamma = 1.0f
+    editorStretch = 1.0f
+    editorSaturation = 1.0f
+    editorContrast = 1.0f
+    editorWarmth = 0.0f
+    editorWhiteBalance = 0.0f
+    editorHighlights = 0.0f
+    editorSharpen = 0.0f
+    editorShadows = 0.0f
+    editorRed = 1.0f
+    editorGreen = 1.0f
+    editorBlue = 1.0f
+    editorNeutralBackground = 0
+    editorExtractBackground = 0
+    editorLightPollution = 0.0f
+    editorHyperbolicStretch = 0
+    editorDenoise = 0.0f
+    editorDetail = 0.0f
+    editorTrails = 0.0f
+    editorStarProtection = 0.0f
+    editorStarReduction = 0.0f
+    editorCropEnabled = 0
+    editorCropApplied = 0
+    editorCropLeft = 0.0f
+    editorCropTop = 0.0f
+    editorCropRight = 1.0f
+    editorCropBottom = 1.0f
+    editorCropAspect = 0
+    editorRotationQuarterTurns = 0
+    comparisonPreviewDirty = 1
+    WorkbenchResetMasterCurve()
+    WorkbenchSyncOptionsPanel()
+    WorkbenchSyncColorControls()
+    previewDirty = 1
+    WorkbenchSetStatus("Editor reset to a linear image", 0)
+end
+
+sub WorkbenchQueueCurrent()
+    if g_session = NULL Or g_image = NULL Or !g_image.loaded Or g_session.activePath[0] = 0 then
+        WorkbenchSetStatus("Load a disk-backed FITS frame before queueing", 1)
+        return
+    end
+    if g_session.Add(g_session.activePath) then
+        WorkbenchSyncQueue()
+        WorkbenchSetStatus("Current FITS frame added to the mean-stack queue", 0)
+    else
+        WorkbenchSetStatus("Stack queue is full", 1)
+    end
+end
+
+sub WorkbenchClearQueue()
+    WorkbenchEnsureModels()
+    g_session.ClearStack()
+    WorkbenchSyncQueue()
+    WorkbenchSetStatus("Stack queue cleared", 0)
+end
+
+sub WorkbenchLoadDark()
+    WorkbenchEnsureModels()
+    path: char[512]
+    path[0] = 0
+    if !DialogOpenFile(path, 512, "Open master dark FITS", "FITS images\0*.fit;*.fits;*.fts\0All files\0*.*\0\0") then return
+    if !g_calibration.LoadDark(path) then
+        WorkbenchSetStatus(g_calibration.error, 1)
+        return
+    end
+    if g_image <> NULL And g_image.loaded And !g_calibration.ValidateFor(g_image) then
+        WorkbenchSetStatus(g_calibration.error, 1)
+        g_calibration.ClearDark()
+        WorkbenchSyncCalibration()
+        return
+    end
+    WorkbenchSyncCalibration()
+    snprintf(statusStorage, 383, "Master dark loaded: %s", WorkbenchBaseName(path))
+    WorkbenchSetStatus(statusStorage, 0)
+end
+
+sub WorkbenchLoadFlat()
+    WorkbenchEnsureModels()
+    path: char[512]
+    path[0] = 0
+    if !DialogOpenFile(path, 512, "Open master flat FITS", "FITS images\0*.fit;*.fits;*.fts\0All files\0*.*\0\0") then return
+    if !g_calibration.LoadFlat(path) then
+        WorkbenchSetStatus(g_calibration.error, 1)
+        return
+    end
+    if g_image <> NULL And g_image.loaded And !g_calibration.ValidateFor(g_image) then
+        WorkbenchSetStatus(g_calibration.error, 1)
+        g_calibration.ClearFlat()
+        WorkbenchSyncCalibration()
+        return
+    end
+    WorkbenchSyncCalibration()
+    snprintf(statusStorage, 383, "Master flat loaded: %s", WorkbenchBaseName(path))
+    WorkbenchSetStatus(statusStorage, 0)
+end
+
+sub WorkbenchClearCalibration()
+    WorkbenchEnsureModels()
+    g_calibration.Clear()
+    WorkbenchSyncCalibration()
+    WorkbenchSetStatus("Dark and flat calibration frames cleared", 0)
+end
+
+sub WorkbenchSetAutoMessage(message: char*)
+    safeMessage: char[512]
+    safeMessage[0] = 0
+    if message <> NULL then strncpy(safeMessage, message, 511)
+    safeMessage[511] = 0
+    memcpy(autoJobStorage, safeMessage, 512)
+    autoJobMessage = &autoJobStorage[0]
+    autoJobText.Text = autoJobMessage
+    optionsPanel.SessionAutoJobText = autoJobMessage
+end
+
+sub WorkbenchAdoptAutoResult(stacked: FitsImage*)
+    if stacked = NULL Or !stacked.loaded then return
+    if g_image <> NULL then
+        g_image.Clear()
+        delete g_image
+    end
+    g_image = stacked
+    g_processor.Attach(g_image)
+    g_beforeProcessor.Attach(g_image)
+    g_editorHistory.Clear()
+    comparisonPreviewDirty = 1
+    g_session.SetActive(NULL)
+    editorBlack = max(0.0f, g_processor.suggestedBlack - 0.0002f)
+    editorWhite = g_processor.suggestedWhite
+    editorGamma = 1.0f
+    editorStretch = 32.0f
+    editorSaturation = 1.0f
+    editorContrast = 1.0f
+    WorkbenchApplyAutoColor()
+    editorExtractBackground = 0
+    editorLightPollution = 0.0f
+    editorHyperbolicStretch = 0
+    editorDenoise = 0.0f
+    editorDetail = 0.0f
+    editorTrails = 0.0f
+    editorStarProtection = 0.0f
+    editorStarReduction = 0.0f
+    editorCropEnabled = 0
+    editorCropApplied = 0
+    editorCropLeft = 0.0f
+    editorCropTop = 0.0f
+    editorCropRight = 1.0f
+    editorCropBottom = 1.0f
+    editorCropAspect = 0
+    WorkbenchResetMasterCurve()
+    WorkbenchSyncOptionsPanel()
+    WorkbenchSyncColorControls()
+    viewport.ResetView()
+    previewDirty = 1
+end
+
+sub WorkbenchStartAutoJob()
+    WorkbenchEnsureModels()
+    if g_autoJob.IsRunning() then
+        g_autoJob.Cancel()
+        autoStackButton.Text = "CANCELLING..."
+        optionsPanel.SessionAutoButtonText = "CANCELLING..."
+        WorkbenchSetStatus("Cancelling automatic stack after the active frame...", 0)
+        return
+    end
+    if autoFolderStorage[0] = 0 then
+        WorkbenchSetStatus("Select a capture folder before starting the automatic stack", 1)
+        WorkbenchSetAutoMessage("NO CAPTURE FOLDER SELECTED")
+        return
+    end
+    g_calibration.Clear()
+    autoProgressValue = 0.0f
+    autoProgressBar.Value = 0.0f
+    optionsPanel.SessionProgress = 0.0f
+    autoJobHandled = 0
+    stackSigma = optionsPanel.SigmaValue
+    if !g_autoJob.Start(&autoFolderStorage[0], stackSigma, stackDrizzleScale) then
+        WorkbenchSetStatus(g_autoJob.error, 1)
+        autoJobHandled = 1
+        return
+    end
+    objectMessage = "STACKING IN PROGRESS"
+    fileMessage = "Previous image remains visible until the new stack completes"
+    captureMessage = "Discovering and validating FITS lights..."
+    coordinateMessage = "New stack metadata pending"
+    sensorMessage = "New stack metadata pending"
+    objectText.Text = objectMessage
+    fileText.Text = fileMessage
+    captureText.Text = captureMessage
+    coordinateText.Text = coordinateMessage
+    sensorText.Text = sensorMessage
+    optionsPanel.SessionObjectText = objectMessage
+    optionsPanel.SessionFileText = fileMessage
+    optionsPanel.SessionCaptureText = captureMessage
+    optionsPanel.SessionCoordinateText = coordinateMessage
+    optionsPanel.SessionSensorText = sensorMessage
+    autoStackButton.Text = "CANCEL"
+    optionsPanel.SessionAutoButtonText = "CANCEL"
+    WorkbenchSetAutoMessage("DISCOVERING FITS LIGHTS...")
+    WorkbenchSetStatus("Automatic stack started", 0)
+end
+
+sub WorkbenchPollAutoJob()
+    if g_autoJob = NULL Or autoJobHandled then return
+    phase: int = g_autoJob.phase
+    index: int = g_autoJob.processedCount
+    total: int = max(1, g_autoJob.inputCount)
+    phaseName: char* = "DISCOVERING"
+    progress: float = 0.01f
+    if phase = ASTRO_AUTO_PHASE_PREFLIGHT then
+        phaseName = "MULTITHREADED PREFLIGHT"
+        progress = 0.05f + 0.25f * ((float)index / (float)total)
+    end
+    if g_autoJob.stacker <> NULL then
+        stackPhase: int = g_autoJob.stacker.progressPhase
+        stackIndex: int = g_autoJob.stacker.progressIndex
+        stackTotal: int = max(1, g_autoJob.stacker.progressTotal)
+        if stackPhase = 3 then
+            phaseName = "REGISTER + STATISTICS"
+            progress = 0.30f + 0.32f * ((float)stackIndex / (float)stackTotal)
+        elif stackPhase = 4 then
+            phaseName = "SIGMA REJECTION"
+            progress = 0.62f + 0.35f * ((float)stackIndex / (float)stackTotal)
+        elif stackPhase >= 5 then
+            phaseName = "BUILDING RESULT"
+            progress = 0.98f
+        end
+        index = stackIndex
+        total = stackTotal
+    end
+    autoProgressValue = WorkbenchClamp(progress, 0.0f, 1.0f)
+    autoProgressBar.Value = autoProgressValue
+    optionsPanel.SessionProgress = autoProgressValue
+    snprintf(autoJobStorage, 511, "%s\n%d / %d  Accepted %d  Rejected %d\nLoad %d / Config %d / Align %d\nSigma %.2f / %s", phaseName, index, total, g_autoJob.acceptedCount, g_autoJob.rejectedLoad + g_autoJob.rejectedGeometry + g_autoJob.rejectedQuality, g_autoJob.rejectedLoad, g_autoJob.rejectedGeometry, g_autoJob.rejectedQuality, (double)g_autoJob.sigma, g_autoJob.activeFile)
+    autoJobMessage = &autoJobStorage[0]
+    autoJobText.Text = autoJobMessage
+    optionsPanel.SessionAutoJobText = autoJobMessage
+    snprintf(statusStorage, 383, "%s: %d / %d", phaseName, index, total)
+    bottomStatus.Text = statusStorage
+
+    if g_autoJob.done = 0 then return
+    autoJobHandled = 1
+    autoStackButton.Text = "START AUTO STACK"
+    optionsPanel.SessionAutoButtonText = "START AUTO STACK"
+    if g_autoJob.success then
+        stacked: FitsImage* = g_autoJob.TakeResult()
+        accepted: int = g_autoJob.acceptedCount
+        rejected: int = g_autoJob.rejectedLoad + g_autoJob.rejectedGeometry + g_autoJob.rejectedQuality
+        clipped: int64 = 0
+        if g_autoJob.stacker <> NULL then clipped = g_autoJob.stacker.rejectedSamples
+        WorkbenchAdoptAutoResult(stacked)
+        autoProgressValue = 1.0f
+        autoProgressBar.Value = 1.0f
+        optionsPanel.SessionProgress = 1.0f
+        snprintf(autoJobStorage, 511, "COMPLETE / sigma %.2f\nAccepted %d  Rejected %d\nLoad %d / Config %d / Align %d\nClipped %lld samples", (double)g_autoJob.sigma, accepted, rejected, g_autoJob.rejectedLoad, g_autoJob.rejectedGeometry, g_autoJob.rejectedQuality, clipped)
+        WorkbenchSetAutoMessage(autoJobStorage)
+        snprintf(statusStorage, 383, "Automatic stack complete: sigma %.2f / %d accepted / %d rejected (%d load, %d config, %d align) / %lld samples clipped", (double)g_autoJob.sigma, accepted, rejected, g_autoJob.rejectedLoad, g_autoJob.rejectedGeometry, g_autoJob.rejectedQuality, clipped)
+        WorkbenchSetStatus(statusStorage, 0)
+    else
+        autoProgressValue = 0.0f
+        autoProgressBar.Value = 0.0f
+        optionsPanel.SessionProgress = 0.0f
+        WorkbenchSetAutoMessage(g_autoJob.error)
+        WorkbenchSetStatus(g_autoJob.error, 1)
+    end
+    g_autoJob.Shutdown()
+end
+
+sub WorkbenchStackQueue()
+    WorkbenchEnsureModels()
+    lastStackSucceeded = 0
+    lastStackRejectedSamples = 0
+    if g_session.stackCount <= 0 then
+        WorkbenchSetStatus("Queue one or more FITS frames before stacking", 1)
+        return
+    end
+    g_registeredStacker.Clear()
+    i: int = 0
+    while i < g_session.stackCount
+        framePath: char* = &g_session.stackPaths[i][0]
+        if !g_registeredStacker.AddPath(framePath) then
+            WorkbenchSetStatus("Registered stack queue is full", 1)
+            g_registeredStacker.Clear()
+            return
+        end
+        i += 1
+    end
+    WorkbenchSetStatus("Registering stars and building sigma statistics...", 0)
+    stacked: FitsImage* = New FitsImage()
+    g_registeredStacker.integrationScale = stackDrizzleScale
+    if !g_registeredStacker.Run(g_calibration, stackSigma, 64, stacked) then
+        WorkbenchSetStatus(g_registeredStacker.error, 1)
+        stacked.Clear()
+        delete stacked
+        g_registeredStacker.Clear()
+        return
+    end
+    if g_image <> NULL then
+        g_image.Clear()
+        delete g_image
+    end
+    g_image = stacked
+    g_processor.Attach(g_image)
+    g_beforeProcessor.Attach(g_image)
+    g_editorHistory.Clear()
+    comparisonPreviewDirty = 1
+    g_session.SetActive(NULL)
+    editorBlack = g_processor.suggestedBlack
+    editorWhite = g_processor.suggestedWhite
+    WorkbenchSyncOptionsPanel()
+    viewport.ResetView()
+    previewDirty = 1
+    snprintf(statusStorage, 383, "Registered sigma stack complete: %d frames / %lld rejected samples", g_registeredStacker.integratedFrameCount, g_registeredStacker.rejectedSamples)
+    WorkbenchSetStatus(statusStorage, 0)
+    lastStackRejectedSamples = g_registeredStacker.rejectedSamples
+    lastStackSucceeded = 1
+    g_registeredStacker.Clear()
+end
+
+sub WorkbenchAutoStackFiles()
+    WorkbenchEnsureModels()
+    selection: char* = (char*)calloc(65536, 1)
+    if selection = NULL then
+        WorkbenchSetStatus("Could not allocate the multi-file selection buffer", 1)
+        return
+    end
+    if !DialogOpenFiles(selection, 65536, "Select SeeStar FITS lights to auto stack", "FITS images\0*.fit;*.fits;*.fts\0All files\0*.*\0\0") then
+        free(selection)
+        return
+    end
+
+    g_autoSelector.Clear()
+    WorkbenchSetStatus("Analyzing selected FITS lights for geometry, stars and registration...", 0)
+    firstLength: int = strlen(selection)
+    nextOffset: int = firstLength + 1
+    if selection[nextOffset] = 0 then
+        g_autoSelector.Consider(selection, g_calibration)
+    else
+        while selection[nextOffset] <> 0 And g_autoSelector.examinedCount < 256
+            fullPath: char[1024]
+            snprintf(fullPath, 1023, "%s\\%s", selection, selection + nextOffset)
+            g_autoSelector.Consider(fullPath, g_calibration)
+            nextOffset += strlen(selection + nextOffset) + 1
+        end
+    end
+    free(selection)
+
+    if g_autoSelector.acceptedCount <= 0 then
+        snprintf(statusStorage, 383, "Auto stack found no usable lights: %d unreadable / %d geometry / %d quality", g_autoSelector.rejectedLoad, g_autoSelector.rejectedGeometry, g_autoSelector.rejectedQuality)
+        WorkbenchSetStatus(statusStorage, 1)
+        return
+    end
+
+    g_session.ClearStack()
+    i: int = 0
+    while i < g_autoSelector.acceptedCount
+        g_session.Add(&g_autoSelector.acceptedPaths[i][0])
+        i += 1
+    end
+    WorkbenchSyncQueue()
+    examined: int = g_autoSelector.examinedCount
+    accepted: int = g_autoSelector.acceptedCount
+    rejected: int = g_autoSelector.RejectedCount()
+    snprintf(statusStorage, 383, "Auto selection complete: %d/%d accepted, %d rejected. Press REGISTER + SIGMA STACK.", accepted, examined, rejected)
+    WorkbenchSetStatus(statusStorage, 0)
+    summary: char[512]
+    sprintf(summary, "%d of %d FITS lights were accepted and added to the queue.\n\nRejected: %d unreadable, %d incompatible geometry/calibration, %d without a reliable three-star registration consensus.\n\nNext: press REGISTER + SIGMA STACK.", accepted, examined, g_autoSelector.rejectedLoad, g_autoSelector.rejectedGeometry, g_autoSelector.rejectedQuality)
+    DialogInfo("Auto light selection complete", summary)
+end
+
+sub WorkbenchExportPng()
+    if g_image = NULL Or !g_image.loaded Or g_processor = NULL then
+        WorkbenchSetStatus("Load an image before exporting", 1)
+        return
+    end
+    path: char[512]
+    strcpy(path, "SeeStar_edited.png")
+    if !DialogSaveFile(path, 512, "Export processed PNG", "PNG image\0*.png\0\0", "png") then return
+    WorkbenchSetStatus("Rendering full-resolution PNG...", 0)
+    exportMeta: FitsMetadata* = &g_image.meta
+    exportWidth: int = exportMeta->width
+    exportHeight: int = exportMeta->height
+    if editorRotationQuarterTurns = 1 Or editorRotationQuarterTurns = 3 then
+        exportWidth = exportMeta->height
+        exportHeight = exportMeta->width
+    end
+    cropActive: int = editorCropEnabled Or editorCropApplied
+    cropLeft: float = cropActive ? editorCropLeft : 0.0f
+    cropTop: float = cropActive ? editorCropTop : 0.0f
+    cropRight: float = cropActive ? editorCropRight : 1.0f
+    cropBottom: float = cropActive ? editorCropBottom : 1.0f
+    if cropActive then
+        exportWidth = max(1, (int)((float)exportWidth * (cropRight - cropLeft) + 0.5f))
+        exportHeight = max(1, (int)((float)exportHeight * (cropBottom - cropTop) + 0.5f))
+    end
+    backgroundRemoval: float = editorExtractBackground ? editorLightPollution : 0.0f
+    rp: AstroRenderParams
+    WorkbenchFillRenderParams(&rp, backgroundRemoval, cropLeft, cropTop, cropRight, cropBottom)
+    if !g_processor.Build(exportWidth, exportHeight, &rp) then
+        WorkbenchSetStatus("Full-resolution render failed", 1)
+        return
+    end
+    exportBitmap: D2DBitmap* = D2D_CreateBitmapFromMemory(DGetRenderTarget(), g_processor.pixels, g_processor.outputWidth, g_processor.outputHeight)
+    if exportBitmap = NULL then
+        WorkbenchSetStatus("Could not create the export bitmap", 1)
+        previewDirty = 1
+        return
+    end
+    exported: int = DExportBitmapImage(exportBitmap, path)
+    D2D_ReleaseBitmap(exportBitmap)
+    previewDirty = 1
+    if exported then
+        snprintf(statusStorage, 383, "Saved full-resolution PNG: %s", path)
+        WorkbenchSetStatus(statusStorage, 0)
+    else
+        WorkbenchSetStatus("PNG encoder failed", 1)
+    end
+end
+
+sub WorkbenchSaveFits()
+    if g_image = NULL Or !g_image.loaded then
+        WorkbenchSetStatus("Stack or load an image before saving FITS", 1)
+        return
+    end
+    path: char[512]
+    strcpy(path, fitsExportInt16 ? "SeeStar_stacked_int16.fit" : "SeeStar_stacked_float.fit")
+    if !DialogSaveFile(path, 512, "Save linear stacked FITS", "FITS image\0*.fit;*.fits\0\0", "fit") then return
+    WorkbenchSetStatus(fitsExportInt16 ? "Writing scaled 16-bit FITS with BSCALE/BZERO..." : "Writing linear 32-bit floating-point FITS...", 0)
+    savedFits: int = fitsExportInt16 ? FitsSaveInt16Scaled(g_image, path) : FitsSaveFloat32(g_image, path)
+    if savedFits then
+        snprintf(statusStorage, 383, fitsExportInt16 ? "Saved scaled INT16 stacked FITS: %s" : "Saved linear FLOAT32 stacked FITS: %s", path)
+        WorkbenchSetStatus(statusStorage, 0)
+    else
+        WorkbenchSetStatus("Could not write the stacked FITS file", 1)
+    end
+end
+
+sub WorkbenchProcessMenuCommand()
+    command: int = workbenchMenuCommand
+    if command = 0 then return
+    workbenchMenuCommand = 0
+    if command = 1 then
+        WorkbenchOpenFits()
+    elif command = 2 then
+        WorkbenchExportPng()
+    elif command = 3 then
+        WorkbenchSaveFits()
+    elif command = 4 then
+        DRequestClose()
+    elif command = 11 then
+        WorkbenchUndoEditor()
+    elif command = 12 then
+        WorkbenchRedoEditor()
+    elif command = 13 then
+        WorkbenchCheckpointEditor()
+        WorkbenchAutoStretch()
+    elif command = 14 then
+        WorkbenchCheckpointEditor()
+        WorkbenchResetEditor()
+    elif command = 21 then
+        viewport.ResetView()
+    elif command = 22 then
+        WorkbenchCheckpointEditor()
+        viewportViewMode = 0
+        optionsPanel.ViewMode = 0
+        viewport.ResetView()
+    elif command = 23 then
+        WorkbenchCheckpointEditor()
+        viewportViewMode = 1
+        optionsPanel.ViewMode = 1
+        comparisonPreviewDirty = 1
+        viewport.ResetView()
+    elif command = 24 then
+        WorkbenchCheckpointEditor()
+        showHistogram = !showHistogram
+        optionsPanel.ShowHistogram = showHistogram
+    end
+end
+
+sub WorkbenchResponsiveLayout()
+    WorkbenchProcessMenuCommand()
+    windowW: float = (float)DGetScreenWidth()
+    windowH: float = (float)DGetScreenHeight()
+    if astroThemeApplied = 0 then
+        WorkbenchApplyAstroTheme()
+        astroThemeApplied = 1
+    end
+    if layoutInitialized = 0 then
+        DSetWindowMinSize(900, 640)
+        headerPanel.Visible = false
+        titleSeeStar.Visible = false
+        titleWorkbench.Visible = false
+        subtitleText.Visible = false
+        statusText.Visible = false
+        pipelineText.Visible = false
+        sessionPanel.Visible = false
+        openButton.Visible = false
+        objectText.Visible = false
+        fileText.Visible = false
+        captureHeading.Visible = false
+        captureText.Visible = false
+        coordinateHeading.Visible = false
+        coordinateText.Visible = false
+        sensorHeading.Visible = false
+        sensorText.Visible = false
+        stackHeading.Visible = false
+        autoFolderText.Visible = false
+        selectFolderButton.Visible = false
+        drizzleToggle.Visible = false
+        autoStackButton.Visible = false
+        autoProgressBar.Visible = false
+        autoJobText.Visible = false
+        closeButton.Visible = false
+        layoutInitialized = 1
+    end
+    panelW: float = WorkbenchClamp(windowW * 0.25f, 370.0f, 420.0f)
+    contentY: float = 38.0f
+    contentH: float = windowH - contentY - 25.0f
+    titleChrome.Width = windowW
+    menuOverlay.Width = windowW
+    viewport.Left = 0.0f
+    viewport.Top = contentY
+    viewport.Width = windowW
+    viewport.Height = contentH
+    optionsPanel.Width = panelW
+    optionsPanel.Height = max(480.0f, contentH - 24.0f)
+    if optionsPanel.userPositioned = 0 then
+        optionsPanel.Left = windowW - panelW - 12.0f
+        optionsPanel.Top = contentY + 12.0f
+    else
+        optionsPanel.Left = WorkbenchClamp(optionsPanel.Left, 8.0f, max(8.0f, windowW - panelW - 8.0f))
+        optionsPanel.Top = WorkbenchClamp(optionsPanel.Top, contentY + 4.0f, max(contentY + 4.0f, windowH - optionsPanel.Height - 29.0f))
+    end
+
+end
+
+sub WorkbenchShutdown()
+    viewport.Shutdown()
+    if g_autoJob <> NULL then
+        g_autoJob.Shutdown()
+        delete g_autoJob
+        g_autoJob = NULL
+    end
+    if g_processor <> NULL then
+        g_processor.ClearPixels()
+        delete g_processor
+        g_processor = NULL
+    end
+    if g_beforeProcessor <> NULL then
+        g_beforeProcessor.ClearPixels()
+        delete g_beforeProcessor
+        g_beforeProcessor = NULL
+    end
+    if g_editorHistory <> NULL then
+        delete g_editorHistory
+        g_editorHistory = NULL
+    end
+    if g_image <> NULL then
+        g_image.Clear()
+        delete g_image
+        g_image = NULL
+    end
+    if g_stacker <> NULL then
+        g_stacker.Clear()
+        delete g_stacker
+        g_stacker = NULL
+    end
+    if g_registeredStacker <> NULL then
+        g_registeredStacker.Clear()
+        delete g_registeredStacker
+        g_registeredStacker = NULL
+    end
+    if g_calibration <> NULL then
+        g_calibration.Clear()
+        delete g_calibration
+        g_calibration = NULL
+    end
+    if g_autoSelector <> NULL then
+        g_autoSelector.Clear()
+        delete g_autoSelector
+        g_autoSelector = NULL
+    end
+    if g_session <> NULL then
+        delete g_session
+        g_session = NULL
+    end
+end
+
+function main() -> int
+    WorkbenchEnsureModels()
+    WorkbenchApplyAstroTheme()
+    SeeStarWorkbenchWindow.themeMode = 15
+    memcpy(&SeeStarWorkbenchWindow.theme, &d2dgui_theme, sizeof(D2DTheme))
+    SeeStarWorkbenchWindow.formBorderColor = d2dgui_windowBorderColor
+    SeeStarWorkbenchWindow.formBorderOverride = 1
+    optionsPanel.OnChange = (void*)WorkbenchOptionsPanelChanged
+    WorkbenchSyncOptionsPanel()
+    D2D.Run()
+    WorkbenchShutdown()
+    return 0
+end

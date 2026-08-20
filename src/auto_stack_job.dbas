@@ -1,0 +1,431 @@
+!define ASTRO_AUTO_PHASE_IDLE 0
+!define ASTRO_AUTO_PHASE_DISCOVER 1
+!define ASTRO_AUTO_PHASE_PREFLIGHT 2
+!define ASTRO_AUTO_PHASE_STATISTICS 3
+!define ASTRO_AUTO_PHASE_REJECTION 4
+!define ASTRO_AUTO_PHASE_FINISH 5
+!define ASTRO_AUTO_PHASE_DONE 6
+!define ASTRO_AUTO_WORKERS 8
+!define ASTRO_AUTO_REFERENCE_SAMPLES 64
+
+struct AstroAutoWorkerContext
+    job: void*
+end
+
+class AstroAutoStackJob
+    folder: char[512]
+    inputPaths: char[4096][512]
+    acceptedPaths: char[4096][512]
+    acceptedRegistrations: AstroRegistrationResult[4096]
+    inputCount: int
+    acceptedCount: int
+    rejectedLoad: int
+    rejectedGeometry: int
+    rejectedQuality: int
+    nextInput: int
+    processedCount: int
+    phase: int
+    done: int
+    success: int
+    cancelRequested: int
+    error: char[256]
+    activeFile: char[512]
+    mutex: Mutex*
+    coordinator: Thread*
+    workers: Thread*[8]
+    workerContexts: AstroAutoWorkerContext[8]
+    referenceCatalog: AstroStarCatalog*
+    referenceWidth: int
+    referenceHeight: int
+    referenceChannels: int
+    referenceMeta: FitsMetadata
+    calibration: AstroCalibrationSet*
+    stacker: RegisteredSigmaStacker*
+    result: FitsImage*
+    sigma: float
+    drizzleScale: int
+    qualityWeighting: int
+    localNormalization: int
+    winsorizedClipping: int
+
+    sub __init__()
+        self.mutex = NULL
+        self.coordinator = NULL
+        self.referenceCatalog = NULL
+        self.calibration = NULL
+        self.stacker = NULL
+        self.result = NULL
+        memset(self.workers, 0, 8 * sizeof(Thread*))
+        self.ResetState()
+    end
+
+    sub ResetState()
+        memset(self.folder, 0, 512)
+        memset(self.inputPaths, 0, 4096 * 512)
+        memset(self.acceptedPaths, 0, 4096 * 512)
+        memset(self.acceptedRegistrations, 0, 4096 * sizeof(AstroRegistrationResult))
+        memset(self.error, 0, 256)
+        memset(self.activeFile, 0, 512)
+        self.inputCount = 0
+        self.acceptedCount = 0
+        self.rejectedLoad = 0
+        self.rejectedGeometry = 0
+        self.rejectedQuality = 0
+        self.nextInput = 0
+        self.processedCount = 0
+        self.phase = ASTRO_AUTO_PHASE_IDLE
+        self.done = 0
+        self.success = 0
+        self.cancelRequested = 0
+        self.sigma = 2.5f
+        self.drizzleScale = 1
+        self.qualityWeighting = 0
+        self.localNormalization = 0
+        self.winsorizedClipping = 0
+        memset(&self.referenceMeta, 0, sizeof(FitsMetadata))
+    end
+
+    sub Shutdown()
+        self.cancelRequested = 1
+        if self.coordinator <> NULL then
+            self.coordinator.Join()
+            delete self.coordinator
+            self.coordinator = NULL
+        end
+        i: int = 0
+        while i < ASTRO_AUTO_WORKERS
+            if self.workers[i] <> NULL then
+                self.workers[i].Join()
+                delete self.workers[i]
+                self.workers[i] = NULL
+            end
+            i += 1
+        end
+        if self.referenceCatalog <> NULL then
+            delete self.referenceCatalog
+            self.referenceCatalog = NULL
+        end
+        if self.calibration <> NULL then
+            self.calibration.Clear()
+            delete self.calibration
+            self.calibration = NULL
+        end
+        if self.stacker <> NULL then
+            self.stacker.Clear()
+            delete self.stacker
+            self.stacker = NULL
+        end
+        if self.result <> NULL then
+            self.result.Clear()
+            delete self.result
+            self.result = NULL
+        end
+        if self.mutex <> NULL then
+            self.mutex.Close()
+            delete self.mutex
+            self.mutex = NULL
+        end
+    end
+
+    function Start(path: char*, sigmaValue: float = 2.5f, drizzleValue: int = 0, qualityWeightingValue: int = 0, localNormalizationValue: int = 0, winsorizedClippingValue: int = 0) -> int
+        self.Shutdown()
+        self.ResetState()
+        if path = NULL Or path[0] = 0 then
+            strncpy(self.error, "No SeeStar capture directory configured", 255)
+            self.done = 1
+            return 0
+        end
+        strncpy(self.folder, path, 511)
+        self.sigma = sigmaValue
+        self.drizzleScale = max(1, min(3, drizzleValue))
+        self.qualityWeighting = qualityWeightingValue
+        self.localNormalization = localNormalizationValue
+        self.winsorizedClipping = winsorizedClippingValue
+        self.mutex = New Mutex()
+        if !self.mutex.Create() then
+            strncpy(self.error, "Could not create auto-stack synchronization mutex", 255)
+            self.done = 1
+            return 0
+        end
+        self.phase = ASTRO_AUTO_PHASE_DISCOVER
+        self.coordinator = ThreadStart((ThreadProc)AstroAutoCoordinatorMain, self)
+        if self.coordinator = NULL then
+            strncpy(self.error, "Could not start the auto-stack coordinator thread", 255)
+            self.done = 1
+            return 0
+        end
+        return 1
+    end
+
+    sub Cancel()
+        self.cancelRequested = 1
+    end
+
+    function IsRunning() -> int
+        return self.coordinator <> NULL And self.done = 0
+    end
+
+    function TakeResult() -> FitsImage*
+        value: FitsImage* = self.result
+        self.result = NULL
+        return value
+    end
+end
+
+function AstroAutoBaseName(path: char*) -> char*
+    if path = NULL then return ""
+    lastBack: char* = strrchr(path, 92)
+    if lastBack <> NULL then return lastBack + 1
+    return path
+end
+
+function AstroAutoDominantReferenceCandidate(metadata: FitsMetadata*, starCounts: int*, count: int) -> int
+    if metadata = NULL Or starCounts = NULL Or count <= 0 then return -1
+    bestIndex: int = -1
+    bestGroupCount: int = 0
+    bestStarCount: int = -1
+    candidateIndex: int = 0
+    while candidateIndex < count
+        groupCount: int = 0
+        comparisonIndex: int = 0
+        while comparisonIndex < count
+            if AstroCompatibleLight(&metadata[candidateIndex], &metadata[comparisonIndex]) then groupCount += 1
+            comparisonIndex += 1
+        end
+        if groupCount > bestGroupCount Or (groupCount = bestGroupCount And starCounts[candidateIndex] > bestStarCount) then
+            bestIndex = candidateIndex
+            bestGroupCount = groupCount
+            bestStarCount = starCounts[candidateIndex]
+        end
+        candidateIndex += 1
+    end
+    return bestIndex
+end
+
+sub AstroAutoRecordRejected(job: AstroAutoStackJob*, kind: int, path: char*)
+    job.mutex.Lock()
+    if kind = 1 then job.rejectedLoad += 1
+    if kind = 2 then job.rejectedGeometry += 1
+    if kind = 3 then job.rejectedQuality += 1
+    job.processedCount += 1
+    strncpy(job.activeFile, AstroAutoBaseName(path), 511)
+    job.mutex.Unlock()
+end
+
+function AstroAutoWorkerMain(user: void*) -> int
+    context: AstroAutoWorkerContext* = (AstroAutoWorkerContext*)user
+    job: AstroAutoStackJob* = (AstroAutoStackJob*)context->job
+    while job.cancelRequested = 0
+        job.mutex.Lock()
+        index: int = job.nextInput
+        job.nextInput += 1
+        job.mutex.Unlock()
+        if index >= job.inputCount then break
+
+        path: char[512]
+        strncpy(path, &job.inputPaths[index][0], 511)
+        frame: FitsImage* = New FitsImage()
+        if !frame.Load(path) then
+            delete frame
+            AstroAutoRecordRejected(job, 1, path)
+            continue
+        end
+        if !AstroCompatibleLight(&job.referenceMeta, &frame.meta) then
+            frame.Clear()
+            delete frame
+            AstroAutoRecordRejected(job, 2, path)
+            continue
+        end
+        catalog: AstroStarCatalog* = New AstroStarCatalog()
+        catalog.Build(frame, job.calibration)
+        if catalog.count < 3 Or frame.meta.dataStdDev <= 0.000001 then
+            delete catalog
+            frame.Clear()
+            delete frame
+            AstroAutoRecordRejected(job, 3, path)
+            continue
+        end
+        registration: AstroRegistrationResult
+        registered: int = AstroEstimateTranslation(job.referenceCatalog, catalog, 96, &registration)
+        delete catalog
+        frame.Clear()
+        delete frame
+        if !registered Or !AstroRegistrationIsReliable(&registration) then
+            AstroAutoRecordRejected(job, 3, path)
+            continue
+        end
+
+        job.mutex.Lock()
+        if job.acceptedCount < 4096 then
+            acceptedIndex: int = job.acceptedCount
+            strncpy(&job.acceptedPaths[acceptedIndex][0], path, 511)
+            job.acceptedPaths[acceptedIndex][511] = 0
+            memcpy(&job.acceptedRegistrations[acceptedIndex], &registration, sizeof(AstroRegistrationResult))
+            job.acceptedCount += 1
+        end
+        job.processedCount += 1
+        strncpy(job.activeFile, AstroAutoBaseName(path), 511)
+        job.mutex.Unlock()
+    end
+    return 0
+end
+
+function AstroAutoCoordinatorMain(user: void*) -> int
+    job: AstroAutoStackJob* = (AstroAutoStackJob*)user
+    pattern: char[1024]
+    snprintf(pattern, 1023, "%s\\*.fit", job.folder)
+    findData: WIN32_FIND_DATAA
+    handle: HANDLE = FindFirstFileA(pattern, &findData)
+    if handle = INVALID_HANDLE_VALUE then
+        strncpy(job.error, "No .fit files were found in the configured SeeStar directory", 255)
+        job.done = 1
+        return 1
+    end
+    more: int = 1
+    while more And job.inputCount < 4096 And job.cancelRequested = 0
+        if findData.cFileName[0] <> 46 then
+            snprintf(&job.inputPaths[job.inputCount][0], 511, "%s\\%s", job.folder, &findData.cFileName[0])
+            job.inputCount += 1
+        end
+        if FindNextFileA(handle, &findData) = 0 then more = 0
+    end
+    FindClose(handle)
+    if job.cancelRequested then
+        strncpy(job.error, "Auto stack cancelled", 255)
+        job.done = 1
+        return 2
+    end
+    if job.inputCount <= 0 then
+        strncpy(job.error, "No .fit files were found in the configured SeeStar directory", 255)
+        job.done = 1
+        return 3
+    end
+
+    job.phase = ASTRO_AUTO_PHASE_PREFLIGHT
+    job.calibration = New AstroCalibrationSet()
+    probeCount: int = min(ASTRO_AUTO_REFERENCE_SAMPLES, job.inputCount)
+    candidateMetadata: FitsMetadata* = (FitsMetadata*)malloc(probeCount * sizeof(FitsMetadata))
+    candidateInputIndices: int* = (int*)malloc(probeCount * sizeof(int))
+    candidateStarCounts: int* = (int*)malloc(probeCount * sizeof(int))
+    if candidateMetadata = NULL Or candidateInputIndices = NULL Or candidateStarCounts = NULL then
+        if candidateMetadata <> NULL then free(candidateMetadata)
+        if candidateInputIndices <> NULL then free(candidateInputIndices)
+        if candidateStarCounts <> NULL then free(candidateStarCounts)
+        strncpy(job.error, "Not enough memory to select an auto-stack reference", 255)
+        job.done = 1
+        return 4
+    end
+    candidateCount: int = 0
+    probeIndex: int = 0
+    while probeIndex < probeCount And job.cancelRequested = 0
+        inputIndex: int = probeCount > 1 ? probeIndex * (job.inputCount - 1) / (probeCount - 1) : 0
+        path: char* = &job.inputPaths[inputIndex][0]
+        frame: FitsImage* = New FitsImage()
+        if !frame.Load(path) then
+            delete frame
+            probeIndex += 1
+            continue
+        end
+        catalog: AstroStarCatalog* = New AstroStarCatalog()
+        catalog.Build(frame, job.calibration)
+        if catalog.count >= 3 And frame.meta.dataStdDev > 0.000001 then
+            memcpy(&candidateMetadata[candidateCount], &frame.meta, sizeof(FitsMetadata))
+            candidateInputIndices[candidateCount] = inputIndex
+            candidateStarCounts[candidateCount] = catalog.count
+            candidateCount += 1
+        end
+        delete catalog
+        frame.Clear()
+        delete frame
+        probeIndex += 1
+    end
+    selectedCandidate: int = AstroAutoDominantReferenceCandidate(candidateMetadata, candidateStarCounts, candidateCount)
+    selectedInput: int = selectedCandidate >= 0 ? candidateInputIndices[selectedCandidate] : -1
+    free(candidateMetadata)
+    free(candidateInputIndices)
+    free(candidateStarCounts)
+    if selectedInput < 0 then
+        strncpy(job.error, "No light frame had enough detectable stars to establish a reference", 255)
+        job.done = 1
+        return 4
+    end
+
+    referencePath: char* = &job.inputPaths[selectedInput][0]
+    referenceFrame: FitsImage* = New FitsImage()
+    if !referenceFrame.Load(referencePath) then
+        delete referenceFrame
+        strncpy(job.error, "The selected auto-stack reference could not be reloaded", 255)
+        job.done = 1
+        return 4
+    end
+    job.referenceCatalog = New AstroStarCatalog()
+    job.referenceCatalog.Build(referenceFrame, job.calibration)
+    job.referenceWidth = referenceFrame.meta.width
+    job.referenceHeight = referenceFrame.meta.height
+    job.referenceChannels = referenceFrame.meta.channels
+    memcpy(&job.referenceMeta, &referenceFrame.meta, sizeof(FitsMetadata))
+    strncpy(job.activeFile, AstroAutoBaseName(referencePath), 511)
+    referenceFrame.Clear()
+    delete referenceFrame
+    job.nextInput = 0
+
+    workerCount: int = min(ASTRO_AUTO_WORKERS, job.inputCount - job.nextInput)
+    i: int = 0
+    while i < workerCount
+        job.workerContexts[i].job = (void*)job
+        job.workers[i] = ThreadStart((ThreadProc)AstroAutoWorkerMain, &job.workerContexts[i])
+        i += 1
+    end
+    i = 0
+    while i < workerCount
+        if job.workers[i] <> NULL then
+            job.workers[i].Join()
+            delete job.workers[i]
+            job.workers[i] = NULL
+        end
+        i += 1
+    end
+    if job.cancelRequested then
+        strncpy(job.error, "Auto stack cancelled", 255)
+        job.done = 1
+        return 5
+    end
+    if job.acceptedCount <= 0 then
+        strncpy(job.error, "No compatible lights survived automatic preflight", 255)
+        job.done = 1
+        return 6
+    end
+
+    job.stacker = New RegisteredSigmaStacker()
+    job.stacker.preRegistered = 1
+    job.stacker.integrationScale = job.drizzleScale
+    job.stacker.qualityWeighting = job.qualityWeighting
+    job.stacker.localNormalization = job.localNormalization
+    job.stacker.winsorizedClipping = job.winsorizedClipping
+    i = 0
+    while i < job.acceptedCount
+        job.stacker.AddPath(&job.acceptedPaths[i][0])
+        registration: AstroRegistrationResult* = &job.acceptedRegistrations[i]
+        job.stacker.shiftsX[i] = registration->shiftX
+        job.stacker.shiftsY[i] = registration->shiftY
+        job.stacker.translationsX[i] = registration->translateX
+        job.stacker.translationsY[i] = registration->translateY
+        job.stacker.rotations[i] = registration->rotation
+        job.stacker.cosines[i] = registration->cosine
+        job.stacker.sines[i] = registration->sine
+        job.stacker.matchCounts[i] = registration->matches
+        job.stacker.registrationScores[i] = registration->score
+        i += 1
+    end
+    job.stacker.cancelFlag = &job.cancelRequested
+    job.result = New FitsImage()
+    if !job.stacker.Run(job.calibration, job.sigma, 96, job.result) then
+        strncpy(job.error, job.stacker.error, 255)
+        job.done = 1
+        return 7
+    end
+    job.phase = ASTRO_AUTO_PHASE_DONE
+    job.success = 1
+    job.done = 1
+    return 0
+end

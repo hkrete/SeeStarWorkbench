@@ -1,0 +1,1284 @@
+from "../../../include/math.dbas" import sqrt, floor, ceil, fabs
+from "../../../include/thread.dbas" import *
+
+!define ASTRO_SIGMA_WORKERS 8
+
+function AstroStackBayerCode(pattern: char*) -> int
+    if pattern = NULL then return 0
+    if strcmp(pattern, "RGGB") = 0 then return 1
+    if strcmp(pattern, "BGGR") = 0 then return 2
+    if strcmp(pattern, "GRBG") = 0 then return 3
+    if strcmp(pattern, "GBRG") = 0 then return 4
+    return 0
+end
+
+function AstroStackBayerColor(code: int, x: int, y: int) -> int
+    evenX: int = (x % 2) = 0
+    evenY: int = (y % 2) = 0
+    if code = 1 then
+        if evenY then return evenX ? 0 : 1
+        return evenX ? 1 : 2
+    elif code = 2 then
+        if evenY then return evenX ? 2 : 1
+        return evenX ? 1 : 0
+    elif code = 3 then
+        if evenY then return evenX ? 1 : 0
+        return evenX ? 2 : 1
+    elif code = 4 then
+        if evenY then return evenX ? 1 : 2
+        return evenX ? 0 : 1
+    end
+    return 1
+end
+
+function AstroStackRawSample(calibration: AstroCalibrationSet*, frame: FitsImage*, width: int, height: int, x: int, y: int) -> float
+    if x < 0 then x = 0
+    if y < 0 then y = 0
+    if x >= width then x = width - 1
+    if y >= height then y = height - 1
+    if calibration.dark = NULL And calibration.flat = NULL then return frame.samples[y * width + x]
+    return calibration.CorrectedSample(frame, y * width + x, 0)
+end
+
+function AstroStackDebayerSample(calibration: AstroCalibrationSet*, frame: FitsImage*, code: int, x: int, y: int, channel: int) -> float
+    width: int = frame.meta.width
+    height: int = frame.meta.height
+    center: float = AstroStackRawSample(calibration, frame, width, height, x, y)
+    horizontal: float = (AstroStackRawSample(calibration, frame, width, height, x - 1, y) + AstroStackRawSample(calibration, frame, width, height, x + 1, y)) * 0.5f
+    vertical: float = (AstroStackRawSample(calibration, frame, width, height, x, y - 1) + AstroStackRawSample(calibration, frame, width, height, x, y + 1)) * 0.5f
+    crossAverage: float = (horizontal + vertical) * 0.5f
+    diagonal: float = (AstroStackRawSample(calibration, frame, width, height, x - 1, y - 1) + AstroStackRawSample(calibration, frame, width, height, x + 1, y - 1) + AstroStackRawSample(calibration, frame, width, height, x - 1, y + 1) + AstroStackRawSample(calibration, frame, width, height, x + 1, y + 1)) * 0.25f
+    color: int = AstroStackBayerColor(code, x, y)
+    if color = channel then return center
+    if color = 0 Or color = 2 then
+        if channel = 1 then return crossAverage
+        return diagonal
+    end
+    horizontalColor: int = AstroStackBayerColor(code, x + 1, y)
+    if channel = horizontalColor then return horizontal
+    return vertical
+end
+
+sub AstroStackDebayerPixel(calibration: AstroCalibrationSet*, frame: FitsImage*, code: int, x: int, y: int, red: float*, green: float*, blue: float*)
+    width: int = frame.meta.width
+    height: int = frame.meta.height
+    center: float = AstroStackRawSample(calibration, frame, width, height, x, y)
+    horizontal: float = (AstroStackRawSample(calibration, frame, width, height, x - 1, y) + AstroStackRawSample(calibration, frame, width, height, x + 1, y)) * 0.5f
+    vertical: float = (AstroStackRawSample(calibration, frame, width, height, x, y - 1) + AstroStackRawSample(calibration, frame, width, height, x, y + 1)) * 0.5f
+    crossAverage: float = (horizontal + vertical) * 0.5f
+    diagonal: float = (AstroStackRawSample(calibration, frame, width, height, x - 1, y - 1) + AstroStackRawSample(calibration, frame, width, height, x + 1, y - 1) + AstroStackRawSample(calibration, frame, width, height, x - 1, y + 1) + AstroStackRawSample(calibration, frame, width, height, x + 1, y + 1)) * 0.25f
+    color: int = AstroStackBayerColor(code, x, y)
+    if color = 0 then
+        *red = center
+        *green = crossAverage
+        *blue = diagonal
+    elif color = 2 then
+        *red = diagonal
+        *green = crossAverage
+        *blue = center
+    else
+        *green = center
+        if AstroStackBayerColor(code, x + 1, y) = 0 then
+            *red = horizontal
+            *blue = vertical
+        else
+            *red = vertical
+            *blue = horizontal
+        end
+    end
+end
+
+function AstroStackSampleAt(calibration: AstroCalibrationSet*, frame: FitsImage*, bayerCode: int, channel: int, x: double, y: double) -> double
+    x0: int = (int)floor(x)
+    y0: int = (int)floor(y)
+    if x0 < 0 Or y0 < 0 Or x0 >= frame.meta.width - 1 Or y0 >= frame.meta.height - 1 then return 0.0
+    fractionX: double = x - (double)x0
+    fractionY: double = y - (double)y0
+    planeSize: int = frame.meta.width * frame.meta.height
+    topLeft: double = 0.0
+    topRight: double = 0.0
+    bottomLeft: double = 0.0
+    bottomRight: double = 0.0
+    if bayerCode <> 0 then
+        topLeft = (double)AstroStackDebayerSample(calibration, frame, bayerCode, x0, y0, channel)
+        topRight = (double)AstroStackDebayerSample(calibration, frame, bayerCode, x0 + 1, y0, channel)
+        bottomLeft = (double)AstroStackDebayerSample(calibration, frame, bayerCode, x0, y0 + 1, channel)
+        bottomRight = (double)AstroStackDebayerSample(calibration, frame, bayerCode, x0 + 1, y0 + 1, channel)
+    else
+        topLeft = (double)calibration.CorrectedSample(frame, channel * planeSize + y0 * frame.meta.width + x0, channel)
+        topRight = (double)calibration.CorrectedSample(frame, channel * planeSize + y0 * frame.meta.width + x0 + 1, channel)
+        bottomLeft = (double)calibration.CorrectedSample(frame, channel * planeSize + (y0 + 1) * frame.meta.width + x0, channel)
+        bottomRight = (double)calibration.CorrectedSample(frame, channel * planeSize + (y0 + 1) * frame.meta.width + x0 + 1, channel)
+    end
+    top: double = topLeft + (topRight - topLeft) * fractionX
+    bottom: double = bottomLeft + (bottomRight - bottomLeft) * fractionX
+    return top + (bottom - top) * fractionY
+end
+
+function AstroStackPreparedSampleAt(samples: float*, width: int, height: int, channel: int, x: double, y: double) -> double
+    x0: int = (int)floor(x)
+    y0: int = (int)floor(y)
+    if x0 < 0 Or y0 < 0 Or x0 >= width - 1 Or y0 >= height - 1 then return 0.0
+    fractionX: double = x - (double)x0
+    fractionY: double = y - (double)y0
+    planeOffset: int = channel * width * height
+    rowOffset: int = planeOffset + y0 * width + x0
+    nextRowOffset: int = rowOffset + width
+    top: double = (double)samples[rowOffset] + ((double)samples[rowOffset + 1] - (double)samples[rowOffset]) * fractionX
+    bottom: double = (double)samples[nextRowOffset] + ((double)samples[nextRowOffset + 1] - (double)samples[nextRowOffset]) * fractionX
+    return top + (bottom - top) * fractionY
+end
+
+struct AstroDrizzleSample
+    value: double
+    coverage: double
+    sourceX: double
+    sourceY: double
+end
+
+function AstroDrizzleDropOverlap(cornerX: double*, cornerY: double*, minimumX: double, minimumY: double, maximumX: double, maximumY: double) -> double
+    polygonX: double[16]
+    polygonY: double[16]
+    clippedX: double[16]
+    clippedY: double[16]
+    vertexCount: int = 4
+    vertexIndex: int = 0
+    while vertexIndex < 4
+        polygonX[vertexIndex] = cornerX[vertexIndex]
+        polygonY[vertexIndex] = cornerY[vertexIndex]
+        vertexIndex += 1
+    end
+    boundary: int = 0
+    while boundary < 4 And vertexCount > 0
+        clippedCount: int = 0
+        previousIndex: int = vertexCount - 1
+        currentIndex: int = 0
+        while currentIndex < vertexCount
+            previousX: double = polygonX[previousIndex]
+            previousY: double = polygonY[previousIndex]
+            currentX: double = polygonX[currentIndex]
+            currentY: double = polygonY[currentIndex]
+            previousInside: int = 0
+            currentInside: int = 0
+            if boundary = 0 then
+                previousInside = previousX >= minimumX
+                currentInside = currentX >= minimumX
+            elif boundary = 1 then
+                previousInside = previousX <= maximumX
+                currentInside = currentX <= maximumX
+            elif boundary = 2 then
+                previousInside = previousY >= minimumY
+                currentInside = currentY >= minimumY
+            else
+                previousInside = previousY <= maximumY
+                currentInside = currentY <= maximumY
+            end
+            if previousInside <> currentInside then
+                intersectionX: double = previousX
+                intersectionY: double = previousY
+                if boundary < 2 then
+                    edgeX: double = boundary = 0 ? minimumX : maximumX
+                    ratio: double = (edgeX - previousX) / (currentX - previousX)
+                    intersectionX = edgeX
+                    intersectionY = previousY + (currentY - previousY) * ratio
+                else
+                    edgeY: double = boundary = 2 ? minimumY : maximumY
+                    ratio: double = (edgeY - previousY) / (currentY - previousY)
+                    intersectionX = previousX + (currentX - previousX) * ratio
+                    intersectionY = edgeY
+                end
+                clippedX[clippedCount] = intersectionX
+                clippedY[clippedCount] = intersectionY
+                clippedCount += 1
+            end
+            if currentInside then
+                clippedX[clippedCount] = currentX
+                clippedY[clippedCount] = currentY
+                clippedCount += 1
+            end
+            previousIndex = currentIndex
+            currentIndex += 1
+        end
+        vertexCount = clippedCount
+        vertexIndex = 0
+        while vertexIndex < vertexCount
+            polygonX[vertexIndex] = clippedX[vertexIndex]
+            polygonY[vertexIndex] = clippedY[vertexIndex]
+            vertexIndex += 1
+        end
+        boundary += 1
+    end
+    if vertexCount < 3 then return 0.0
+    area: double = 0.0
+    vertexIndex = 0
+    while vertexIndex < vertexCount
+        nextIndex: int = (vertexIndex + 1) % vertexCount
+        area += polygonX[vertexIndex] * polygonY[nextIndex] - polygonY[vertexIndex] * polygonX[nextIndex]
+        vertexIndex += 1
+    end
+    if area < 0.0 then area = 0.0 - area
+    return area * 0.5
+end
+
+sub AstroDrizzleGather(samples: float*, width: int, height: int, channel: int, scale: int, pixfrac: double, translateX: double, translateY: double, cosine: double, sine: double, outputX: int, outputY: int, result: AstroDrizzleSample*)
+    result.value = 0.0
+    result.coverage = 0.0
+    result.sourceX = 0.0
+    result.sourceY = 0.0
+    if fabs(sine) < 0.000001 And fabs(cosine - 1.0) < 0.000001 then
+        targetX: double = (double)outputX / (double)scale
+        targetY: double = (double)outputY / (double)scale
+        minimumOutputX: double = (double)outputX - 0.5
+        maximumOutputX: double = (double)outputX + 0.5
+        minimumOutputY: double = (double)outputY - 0.5
+        maximumOutputY: double = (double)outputY + 0.5
+        centerSourceX: double = targetX - translateX
+        centerSourceY: double = targetY - translateY
+        baseSourceX: int = (int)floor(centerSourceX)
+        baseSourceY: int = (int)floor(centerSourceY)
+        halfDrop: double = pixfrac * 0.5
+        sourceY: int = baseSourceY - 1
+        while sourceY <= baseSourceY + 1
+            sourceX: int = baseSourceX - 1
+            while sourceX <= baseSourceX + 1
+                if sourceX >= 0 And sourceX < width And sourceY >= 0 And sourceY < height then
+                    sourceMinimumX: double = ((double)sourceX - halfDrop + translateX) * (double)scale
+                    sourceMaximumX: double = ((double)sourceX + halfDrop + translateX) * (double)scale
+                    sourceMinimumY: double = ((double)sourceY - halfDrop + translateY) * (double)scale
+                    sourceMaximumY: double = ((double)sourceY + halfDrop + translateY) * (double)scale
+                    overlapWidth: double = min(maximumOutputX, sourceMaximumX) - max(minimumOutputX, sourceMinimumX)
+                    overlapHeight: double = min(maximumOutputY, sourceMaximumY) - max(minimumOutputY, sourceMinimumY)
+                    overlap: double = max(0.0, overlapWidth) * max(0.0, overlapHeight)
+                    if overlap > 0.000000001 then
+                        sampleIndex: int = channel * width * height + sourceY * width + sourceX
+                        result.value += (double)samples[sampleIndex] * overlap
+                        result.sourceX += (double)sourceX * overlap
+                        result.sourceY += (double)sourceY * overlap
+                        result.coverage += overlap
+                    end
+                end
+                sourceX += 1
+            end
+            sourceY += 1
+        end
+        if result.coverage > 0.000000001 then
+            result.value /= result.coverage
+            result.sourceX /= result.coverage
+            result.sourceY /= result.coverage
+        end
+        return
+    end
+    targetX: double = (double)outputX / (double)scale
+    targetY: double = (double)outputY / (double)scale
+    relativeX: double = targetX - translateX
+    relativeY: double = targetY - translateY
+    centerSourceX: double = cosine * relativeX + sine * relativeY
+    centerSourceY: double = 0.0 - sine * relativeX + cosine * relativeY
+    baseSourceX: int = (int)floor(centerSourceX)
+    baseSourceY: int = (int)floor(centerSourceY)
+    halfDrop: double = pixfrac * 0.5
+    minimumOutputX: double = (double)outputX - 0.5
+    maximumOutputX: double = (double)outputX + 0.5
+    minimumOutputY: double = (double)outputY - 0.5
+    maximumOutputY: double = (double)outputY + 0.5
+    sourceY: int = baseSourceY - 1
+    while sourceY <= baseSourceY + 1
+        sourceX: int = baseSourceX - 1
+        while sourceX <= baseSourceX + 1
+            if sourceX >= 0 And sourceX < width And sourceY >= 0 And sourceY < height then
+                cornerX: double[4]
+                cornerY: double[4]
+                sourceCornerX: double[4] = [(double)sourceX - halfDrop, (double)sourceX + halfDrop, (double)sourceX + halfDrop, (double)sourceX - halfDrop]
+                sourceCornerY: double[4] = [(double)sourceY - halfDrop, (double)sourceY - halfDrop, (double)sourceY + halfDrop, (double)sourceY + halfDrop]
+                cornerIndex: int = 0
+                while cornerIndex < 4
+                    cornerX[cornerIndex] = (cosine * sourceCornerX[cornerIndex] - sine * sourceCornerY[cornerIndex] + translateX) * (double)scale
+                    cornerY[cornerIndex] = (sine * sourceCornerX[cornerIndex] + cosine * sourceCornerY[cornerIndex] + translateY) * (double)scale
+                    cornerIndex += 1
+                end
+                overlap: double = AstroDrizzleDropOverlap(cornerX, cornerY, minimumOutputX, minimumOutputY, maximumOutputX, maximumOutputY)
+                if overlap > 0.000000001 then
+                    sampleIndex: int = channel * width * height + sourceY * width + sourceX
+                    result.value += (double)samples[sampleIndex] * overlap
+                    result.sourceX += (double)sourceX * overlap
+                    result.sourceY += (double)sourceY * overlap
+                    result.coverage += overlap
+                end
+            end
+            sourceX += 1
+        end
+        sourceY += 1
+    end
+    if result.coverage > 0.000000001 then
+        result.value /= result.coverage
+        result.sourceX /= result.coverage
+        result.sourceY /= result.coverage
+    end
+end
+
+struct AstroSigmaWorkerContext
+    stacker: void*
+    calibration: void*
+    frame: void*
+    preparedSamples: float*
+    frameIndex: int
+    rowStart: int
+    rowEnd: int
+    sigma: float
+    weight: double
+    rejected: int64
+end
+
+struct AstroPrepareWorkerContext
+    stacker: void*
+    calibration: void*
+    frame: void*
+    preparedSamples: float*
+    rowStart: int
+    rowEnd: int
+end
+
+struct AstroFrameLoadContext
+    path: char*
+    frame: void*
+    loaded: int
+end
+
+class RegisteredSigmaStacker
+    paths: char[4096][512]
+    pathCount: int
+    shiftsX: int[4096]
+    shiftsY: int[4096]
+    translationsX: float[4096]
+    translationsY: float[4096]
+    rotations: float[4096]
+    cosines: float[4096]
+    sines: float[4096]
+    matchCounts: int[4096]
+    registrationScores: float[4096]
+    backgroundOffsets: float[4096][4]
+    referenceBackground: float[4]
+    referenceBackgroundGrid: float[192]
+    currentBackgroundOffsets: float[192]
+    qualityWeighting: int
+    localNormalization: int
+    winsorizedClipping: int
+    preRegistered: int
+    means: double*
+    m2: double*
+    counts: int*
+    finalSums: double*
+    finalWeights: double*
+    sampleCount: int
+    width: int
+    height: int
+    integrationWidth: int
+    integrationHeight: int
+    integrationScale: int
+    drizzlePixfrac: float
+    channels: int
+    sourceChannels: int
+    bayerCode: int
+    integratedFrameCount: int
+    totalExposure: double
+    rejectedSamples: int64
+    progressPhase: int
+    progressIndex: int
+    progressTotal: int
+    cancelFlag: int*
+    templateMeta: FitsMetadata
+    error: char[256]
+
+    sub __init__()
+        self.means = NULL
+        self.m2 = NULL
+        self.counts = NULL
+        self.finalSums = NULL
+        self.finalWeights = NULL
+        self.cancelFlag = NULL
+        self.integrationScale = 1
+        self.drizzlePixfrac = 1.0f
+        self.Clear()
+    end
+
+    sub ClearBuffers()
+        if self.means <> NULL then free(self.means)
+        if self.m2 <> NULL then free(self.m2)
+        if self.counts <> NULL then free(self.counts)
+        if self.finalSums <> NULL then free(self.finalSums)
+        if self.finalWeights <> NULL then free(self.finalWeights)
+        self.means = NULL
+        self.m2 = NULL
+        self.counts = NULL
+        self.finalSums = NULL
+        self.finalWeights = NULL
+    end
+
+    sub Clear()
+        self.ClearBuffers()
+        memset(self.paths, 0, 4096 * 512)
+        memset(self.shiftsX, 0, 4096 * sizeof(int))
+        memset(self.shiftsY, 0, 4096 * sizeof(int))
+        memset(self.translationsX, 0, 4096 * sizeof(float))
+        memset(self.translationsY, 0, 4096 * sizeof(float))
+        memset(self.rotations, 0, 4096 * sizeof(float))
+        memset(self.cosines, 0, 4096 * sizeof(float))
+        memset(self.sines, 0, 4096 * sizeof(float))
+        self.cosines[0] = 1.0f
+        memset(self.matchCounts, 0, 4096 * sizeof(int))
+        memset(self.registrationScores, 0, 4096 * sizeof(float))
+        self.registrationScores[0] = 1.0f
+        memset(self.backgroundOffsets, 0, 4096 * 4 * sizeof(float))
+        memset(self.referenceBackground, 0, 4 * sizeof(float))
+        memset(self.referenceBackgroundGrid, 0, 192 * sizeof(float))
+        memset(self.currentBackgroundOffsets, 0, 192 * sizeof(float))
+        memset(&self.templateMeta, 0, sizeof(FitsMetadata))
+        memset(self.error, 0, 256)
+        self.pathCount = 0
+        self.preRegistered = 0
+        self.qualityWeighting = 0
+        self.localNormalization = 0
+        self.winsorizedClipping = 0
+        self.sampleCount = 0
+        self.width = 0
+        self.height = 0
+        self.integrationWidth = 0
+        self.integrationHeight = 0
+        if self.integrationScale < 1 Or self.integrationScale > 3 then self.integrationScale = 1
+        if self.drizzlePixfrac <= 0.0f Or self.drizzlePixfrac > 1.0f then self.drizzlePixfrac = 1.0f
+        self.channels = 0
+        self.sourceChannels = 0
+        self.bayerCode = 0
+        self.integratedFrameCount = 0
+        self.totalExposure = 0.0
+        self.rejectedSamples = 0
+        self.progressPhase = 0
+        self.progressIndex = 0
+        self.progressTotal = 0
+    end
+
+    function AddPath(path: char*) -> int
+        if path = NULL Or path[0] = 0 Or self.pathCount >= 4096 then return 0
+        strncpy(&self.paths[self.pathCount][0], path, 511)
+        self.paths[self.pathCount][511] = 0
+        self.pathCount += 1
+        return 1
+    end
+
+    function MatchingGeometry(image: FitsImage*) -> int
+        return image.meta.width = self.width And image.meta.height = self.height And image.meta.channels = self.channels
+    end
+
+    function AllocateStatistics() -> int
+        self.means = (double*)calloc(self.sampleCount, sizeof(double))
+        self.m2 = (double*)calloc(self.sampleCount, sizeof(double))
+        self.counts = (int*)calloc(self.sampleCount, sizeof(int))
+        self.finalSums = (double*)calloc(self.sampleCount, sizeof(double))
+        self.finalWeights = (double*)calloc(self.sampleCount, sizeof(double))
+        if self.means = NULL Or self.m2 = NULL Or self.counts = NULL Or self.finalSums = NULL Or self.finalWeights = NULL then
+            strncpy(self.error, "Not enough memory for registered sigma stacking", 255)
+            return 0
+        end
+        return 1
+    end
+
+    function PrepareFrame(calibration: AstroCalibrationSet*, frame: FitsImage*, frameIndex: int) -> float*
+        preparedSampleCount: int = self.width * self.height * self.channels
+        prepared: float* = (float*)malloc(preparedSampleCount * sizeof(float))
+        if prepared = NULL then return NULL
+        threads: Thread*[8]
+        contexts: AstroPrepareWorkerContext[8]
+        memset(threads, 0, ASTRO_SIGMA_WORKERS * sizeof(Thread*))
+        workerCount: int = min(ASTRO_SIGMA_WORKERS, self.height)
+        i: int = 0
+        while i < workerCount
+            contexts[i].stacker = (void*)self
+            contexts[i].calibration = (void*)calibration
+            contexts[i].frame = (void*)frame
+            contexts[i].preparedSamples = prepared
+            contexts[i].rowStart = (self.height * i) / workerCount
+            contexts[i].rowEnd = (self.height * (i + 1)) / workerCount
+            threads[i] = ThreadStart((ThreadProc)AstroPrepareWorkerMain, &contexts[i])
+            if threads[i] = NULL then AstroPrepareWorkerMain(&contexts[i])
+            i += 1
+        end
+        i = 0
+        while i < workerCount
+            worker: Thread* = threads[i]
+            if worker <> NULL then
+                worker.Join()
+                delete worker
+            end
+            i += 1
+        end
+        planeSize: int = self.width * self.height
+        channel: int = 0
+        while channel < self.channels
+            sampleStep: int = max(1, planeSize / 20000)
+            sum: double = 0.0
+            sampleCount: int = 0
+            index: int = 0
+            while index < planeSize
+                sum += (double)prepared[channel * planeSize + index]
+                sampleCount += 1
+                index += sampleStep
+            end
+            mean: double = sampleCount > 0 ? sum / (double)sampleCount : 0.0
+            lowerSum: double = 0.0
+            lowerCount: int = 0
+            index = 0
+            while index < planeSize
+                value: double = (double)prepared[channel * planeSize + index]
+                if value <= mean then
+                    lowerSum += value
+                    lowerCount += 1
+                end
+                index += sampleStep
+            end
+            background: float = lowerCount > 0 ? (float)(lowerSum / (double)lowerCount) : (float)mean
+            if frameIndex = 0 then self.referenceBackground[channel] = background
+            self.backgroundOffsets[frameIndex][channel] = background - self.referenceBackground[channel]
+            channel += 1
+        end
+        self.PrepareLocalBackground(prepared, frameIndex)
+        return prepared
+    end
+
+    sub PrepareLocalBackground(prepared: float*, frameIndex: int)
+        if !self.localNormalization Or prepared = NULL then
+            memset(self.currentBackgroundOffsets, 0, 192 * sizeof(float))
+            return
+        end
+        planeSize: int = self.width * self.height
+        gridY: int = 0
+        while gridY < 8
+            startY: int = gridY * self.height / 8
+            endY: int = max(startY + 1, (gridY + 1) * self.height / 8)
+            gridX: int = 0
+            while gridX < 8
+                startX: int = gridX * self.width / 8
+                endX: int = max(startX + 1, (gridX + 1) * self.width / 8)
+                stepSize: int = max(1, min(endX - startX, endY - startY) / 20)
+                channel: int = 0
+                while channel < self.channels
+                    sum: double = 0.0
+                    count: int = 0
+                    sampleY: int = startY
+                    while sampleY < endY
+                        sampleX: int = startX
+                        while sampleX < endX
+                            sum += (double)prepared[channel * planeSize + sampleY * self.width + sampleX]
+                            count += 1
+                            sampleX += stepSize
+                        end
+                        sampleY += stepSize
+                    end
+                    mean: double = count > 0 ? sum / (double)count : 0.0
+                    lowerSum: double = 0.0
+                    lowerCount: int = 0
+                    sampleY = startY
+                    while sampleY < endY
+                        sampleX: int = startX
+                        while sampleX < endX
+                            value: double = (double)prepared[channel * planeSize + sampleY * self.width + sampleX]
+                            if value <= mean then
+                                lowerSum += value
+                                lowerCount += 1
+                            end
+                            sampleX += stepSize
+                        end
+                        sampleY += stepSize
+                    end
+                    gridIndex: int = channel * 64 + gridY * 8 + gridX
+                    background: float = lowerCount > 0 ? (float)(lowerSum / (double)lowerCount) : (float)mean
+                    if frameIndex = 0 then self.referenceBackgroundGrid[gridIndex] = background
+                    self.currentBackgroundOffsets[gridIndex] = background - self.referenceBackgroundGrid[gridIndex]
+                    channel += 1
+                end
+                gridX += 1
+            end
+            gridY += 1
+        end
+    end
+
+    function LocalBackgroundOffset(channel: int, x: double, y: double) -> double
+        if !self.localNormalization then return 0.0
+        gridX: double = self.width > 1 ? x * 7.0 / (double)(self.width - 1) : 0.0
+        gridY: double = self.height > 1 ? y * 7.0 / (double)(self.height - 1) : 0.0
+        x0: int = min(7, max(0, (int)gridX))
+        y0: int = min(7, max(0, (int)gridY))
+        x1: int = min(7, x0 + 1)
+        y1: int = min(7, y0 + 1)
+        fractionX: double = gridX - (double)x0
+        fractionY: double = gridY - (double)y0
+        planeOffset: int = channel * 64
+        top: double = (double)self.currentBackgroundOffsets[planeOffset + y0 * 8 + x0] + ((double)self.currentBackgroundOffsets[planeOffset + y0 * 8 + x1] - (double)self.currentBackgroundOffsets[planeOffset + y0 * 8 + x0]) * fractionX
+        bottom: double = (double)self.currentBackgroundOffsets[planeOffset + y1 * 8 + x0] + ((double)self.currentBackgroundOffsets[planeOffset + y1 * 8 + x1] - (double)self.currentBackgroundOffsets[planeOffset + y1 * 8 + x0]) * fractionX
+        return top + (bottom - top) * fractionY
+    end
+
+    function AccumulateFrameParallel(calibration: AstroCalibrationSet*, frame: FitsImage*, frameIndex: int) -> int
+        preparedSamples: float* = self.PrepareFrame(calibration, frame, frameIndex)
+        if preparedSamples = NULL then
+            strncpy(self.error, "Not enough memory to prepare registered frame", 255)
+            return 0
+        end
+        threads: Thread*[8]
+        contexts: AstroSigmaWorkerContext[8]
+        memset(threads, 0, ASTRO_SIGMA_WORKERS * sizeof(Thread*))
+        workerCount: int = min(ASTRO_SIGMA_WORKERS, self.integrationHeight)
+        i: int = 0
+        while i < workerCount
+            contexts[i].stacker = (void*)self
+            contexts[i].calibration = (void*)calibration
+            contexts[i].frame = (void*)frame
+            contexts[i].preparedSamples = preparedSamples
+            contexts[i].frameIndex = frameIndex
+            contexts[i].rowStart = (self.integrationHeight * i) / workerCount
+            contexts[i].rowEnd = (self.integrationHeight * (i + 1)) / workerCount
+            contexts[i].rejected = 0
+            threads[i] = ThreadStart((ThreadProc)AstroSigmaFirstWorkerMain, &contexts[i])
+            if threads[i] = NULL then AstroSigmaFirstWorkerMain(&contexts[i])
+            i += 1
+        end
+        i = 0
+        while i < workerCount
+            worker: Thread* = threads[i]
+            if worker <> NULL then
+                worker.Join()
+                delete worker
+            end
+            i += 1
+        end
+        free(preparedSamples)
+        return 1
+    end
+
+    function RejectFrameParallel(calibration: AstroCalibrationSet*, frame: FitsImage*, frameIndex: int, sigma: float, weight: double) -> int64
+        preparedSamples: float* = self.PrepareFrame(calibration, frame, frameIndex)
+        if preparedSamples = NULL then
+            strncpy(self.error, "Not enough memory to prepare rejection frame", 255)
+            return -1
+        end
+        threads: Thread*[8]
+        contexts: AstroSigmaWorkerContext[8]
+        memset(threads, 0, ASTRO_SIGMA_WORKERS * sizeof(Thread*))
+        workerCount: int = min(ASTRO_SIGMA_WORKERS, self.integrationHeight)
+        i: int = 0
+        while i < workerCount
+            contexts[i].stacker = (void*)self
+            contexts[i].calibration = (void*)calibration
+            contexts[i].frame = (void*)frame
+            contexts[i].preparedSamples = preparedSamples
+            contexts[i].frameIndex = frameIndex
+            contexts[i].rowStart = (self.integrationHeight * i) / workerCount
+            contexts[i].rowEnd = (self.integrationHeight * (i + 1)) / workerCount
+            contexts[i].sigma = sigma
+            contexts[i].weight = weight
+            contexts[i].rejected = 0
+            threads[i] = ThreadStart((ThreadProc)AstroSigmaRejectWorkerMain, &contexts[i])
+            if threads[i] = NULL then AstroSigmaRejectWorkerMain(&contexts[i])
+            i += 1
+        end
+        rejected: int64 = 0
+        i = 0
+        while i < workerCount
+            worker: Thread* = threads[i]
+            if worker <> NULL then
+                worker.Join()
+                delete worker
+            end
+            rejected += contexts[i].rejected
+            i += 1
+        end
+        free(preparedSamples)
+        return rejected
+    end
+
+    function FirstPass(calibration: AstroCalibrationSet*, maximumShift: int) -> int
+        reference: FitsImage* = New FitsImage()
+        if !reference.Load(&self.paths[0][0]) then
+            snprintf(self.error, 255, "Reference load failed: %s", reference.error)
+            delete reference
+            return 0
+        end
+        self.width = reference.meta.width
+        self.height = reference.meta.height
+        if self.integrationScale < 1 Or self.integrationScale > 3 then self.integrationScale = 1
+        self.integrationWidth = self.width * self.integrationScale
+        self.integrationHeight = self.height * self.integrationScale
+        self.sourceChannels = reference.meta.channels
+        self.bayerCode = 0
+        if self.sourceChannels = 1 then self.bayerCode = AstroStackBayerCode(&reference.meta.bayerPattern[0])
+        self.channels = self.sourceChannels
+        if self.bayerCode <> 0 then self.channels = 3
+        self.sampleCount = self.integrationWidth * self.integrationHeight * self.channels
+        memcpy(&self.templateMeta, &reference.meta, sizeof(FitsMetadata))
+        if !calibration.ValidateFor(reference) then
+            strncpy(self.error, calibration.error, 255)
+            reference.Clear()
+            delete reference
+            return 0
+        end
+        if !self.AllocateStatistics() then
+            reference.Clear()
+            delete reference
+            return 0
+        end
+        referenceCatalog: AstroStarCatalog* = New AstroStarCatalog()
+        if !self.preRegistered then referenceCatalog.Build(reference, calibration)
+        if !self.preRegistered And self.pathCount > 1 And referenceCatalog.count < 3 then
+            strncpy(self.error, "Reference frame has too few detectable stars for registration", 255)
+            reference.Clear()
+            delete referenceCatalog
+            delete reference
+            return 0
+        end
+
+        frameIndex: int = 0
+        prefetchedFrame: FitsImage* = NULL
+        loadContext: AstroFrameLoadContext
+        loadThread: Thread* = NULL
+        self.progressPhase = 3
+        self.progressTotal = self.pathCount
+        while frameIndex < self.pathCount
+            if self.cancelFlag <> NULL then
+                firstPassCancel: int* = self.cancelFlag
+                if *firstPassCancel <> 0 then
+                    strncpy(self.error, "Auto stack cancelled", 255)
+                    reference.Clear()
+                    delete referenceCatalog
+                    delete reference
+                    return 0
+                end
+            end
+            self.progressIndex = frameIndex
+            frame: FitsImage* = NULL
+            if frameIndex = 0 then
+                frame = reference
+            elif prefetchedFrame <> NULL then
+                frame = prefetchedFrame
+                prefetchedFrame = NULL
+            else
+                frame = New FitsImage()
+                if !frame.Load(&self.paths[frameIndex][0]) then
+                    snprintf(self.error, 255, "Frame %d load failed: %s", frameIndex + 1, frame.error)
+                    delete frame
+                    reference.Clear()
+                    delete referenceCatalog
+                    delete reference
+                    return 0
+                end
+            end
+            if !AstroCompatibleLight(&self.templateMeta, &frame.meta) Or !calibration.ValidateFor(frame) then
+                strncpy(self.error, "All lights must match dimensions, exposure, gain, filter, and Bayer pattern", 255)
+                if frameIndex > 0 then
+                    frame.Clear()
+                    delete frame
+                end
+                reference.Clear()
+                delete referenceCatalog
+                delete reference
+                return 0
+            end
+
+            if frameIndex > 0 And !self.preRegistered then
+                movingCatalog: AstroStarCatalog* = New AstroStarCatalog()
+                movingCatalog.Build(frame, calibration)
+                registration: AstroRegistrationResult
+                if !AstroEstimateTranslation(referenceCatalog, movingCatalog, maximumShift, &registration) then
+                    snprintf(self.error, 255, "Frame %d registration failed (%d reference / %d moving stars)", frameIndex + 1, referenceCatalog.count, movingCatalog.count)
+                    delete movingCatalog
+                    frame.Clear()
+                    delete frame
+                    reference.Clear()
+                    delete referenceCatalog
+                    delete reference
+                    return 0
+                end
+                if !AstroRegistrationIsReliable(&registration) then
+                    snprintf(self.error, 255, "Frame %d registration confidence too low (%.3f)", frameIndex + 1, (double)registration.score)
+                    delete movingCatalog
+                    frame.Clear()
+                    delete frame
+                    reference.Clear()
+                    delete referenceCatalog
+                    delete reference
+                    return 0
+                end
+                self.shiftsX[frameIndex] = registration.shiftX
+                self.shiftsY[frameIndex] = registration.shiftY
+                self.translationsX[frameIndex] = registration.translateX
+                self.translationsY[frameIndex] = registration.translateY
+                self.rotations[frameIndex] = registration.rotation
+                self.cosines[frameIndex] = registration.cosine
+                self.sines[frameIndex] = registration.sine
+                self.matchCounts[frameIndex] = registration.matches
+                self.registrationScores[frameIndex] = registration.score
+                delete movingCatalog
+            elif frameIndex = 0 And !self.preRegistered then
+                self.matchCounts[0] = referenceCatalog.count
+                self.registrationScores[0] = 1.0f
+            end
+
+            sourceFrames: int = frame.meta.stackCount
+            if sourceFrames <= 0 then sourceFrames = 1
+            self.integratedFrameCount += sourceFrames
+            exposure: double = frame.meta.totalExposure
+            if exposure <= 0.0 then exposure = frame.meta.exposure * (double)sourceFrames
+            self.totalExposure += exposure
+
+            loadThread = NULL
+            if frameIndex + 1 < self.pathCount then
+                memset(&loadContext, 0, sizeof(AstroFrameLoadContext))
+                loadContext.path = &self.paths[frameIndex + 1][0]
+                loadThread = ThreadStart((ThreadProc)AstroFrameLoadMain, &loadContext)
+            end
+
+            if !self.AccumulateFrameParallel(calibration, frame, frameIndex) then
+                if loadThread <> NULL then
+                    loadThread.Join()
+                    delete loadThread
+                    loadThread = NULL
+                    prefetchedFrame = (FitsImage*)loadContext.frame
+                    if prefetchedFrame <> NULL then
+                        prefetchedFrame.Clear()
+                        delete prefetchedFrame
+                        prefetchedFrame = NULL
+                    end
+                end
+                if frameIndex > 0 then
+                    frame.Clear()
+                    delete frame
+                end
+                reference.Clear()
+                delete referenceCatalog
+                delete reference
+                return 0
+            end
+            if frameIndex > 0 then
+                frame.Clear()
+                delete frame
+            end
+            if loadThread <> NULL then
+                loadThread.Join()
+                delete loadThread
+                loadThread = NULL
+                if !loadContext.loaded then
+                    snprintf(self.error, 255, "Frame %d load failed", frameIndex + 2)
+                    reference.Clear()
+                    delete referenceCatalog
+                    delete reference
+                    return 0
+                end
+                prefetchedFrame = (FitsImage*)loadContext.frame
+            end
+            frameIndex += 1
+        end
+        self.progressIndex = self.pathCount
+        reference.Clear()
+        delete referenceCatalog
+        delete reference
+        return 1
+    end
+
+    function RejectionPass(calibration: AstroCalibrationSet*, sigma: float) -> int
+        if sigma < 0.5f then sigma = 0.5f
+        frameIndex: int = 0
+        self.progressPhase = 4
+        self.progressIndex = 0
+        self.progressTotal = self.pathCount
+        prefetchedFrame: FitsImage* = NULL
+        loadContext: AstroFrameLoadContext
+        loadThread: Thread* = NULL
+        while frameIndex < self.pathCount
+            if self.cancelFlag <> NULL then
+                rejectionCancel: int* = self.cancelFlag
+                if *rejectionCancel <> 0 then
+                    strncpy(self.error, "Auto stack cancelled", 255)
+                    return 0
+                end
+            end
+            self.progressIndex = frameIndex
+            frame: FitsImage* = prefetchedFrame
+            prefetchedFrame = NULL
+            if frame = NULL then
+                frame = New FitsImage()
+                if !frame.Load(&self.paths[frameIndex][0]) then
+                    snprintf(self.error, 255, "Rejection pass load failed: %s", frame.error)
+                    delete frame
+                    return 0
+                end
+            end
+            sourceFrames: int = frame.meta.stackCount
+            if sourceFrames <= 0 then sourceFrames = 1
+            weight: double = (double)sourceFrames
+            if self.qualityWeighting then weight *= (double)max(0.10f, min(1.0f, self.registrationScores[frameIndex]))
+            loadThread = NULL
+            if frameIndex + 1 < self.pathCount then
+                memset(&loadContext, 0, sizeof(AstroFrameLoadContext))
+                loadContext.path = &self.paths[frameIndex + 1][0]
+                loadThread = ThreadStart((ThreadProc)AstroFrameLoadMain, &loadContext)
+            end
+            rejected: int64 = self.RejectFrameParallel(calibration, frame, frameIndex, sigma, weight)
+            if rejected < 0 then
+                if loadThread <> NULL then
+                    loadThread.Join()
+                    delete loadThread
+                    loadThread = NULL
+                    prefetchedFrame = (FitsImage*)loadContext.frame
+                    if prefetchedFrame <> NULL then
+                        prefetchedFrame.Clear()
+                        delete prefetchedFrame
+                    end
+                end
+                frame.Clear()
+                delete frame
+                return 0
+            end
+            self.rejectedSamples += rejected
+            frame.Clear()
+            delete frame
+            if loadThread <> NULL then
+                loadThread.Join()
+                delete loadThread
+                loadThread = NULL
+                if !loadContext.loaded then
+                    strncpy(self.error, "Rejection pass prefetch failed", 255)
+                    return 0
+                end
+                prefetchedFrame = (FitsImage*)loadContext.frame
+            end
+            frameIndex += 1
+        end
+        self.progressIndex = self.pathCount
+        return 1
+    end
+
+    function Finish(destination: FitsImage*) -> int
+        self.progressPhase = 5
+        destination.Clear()
+        memcpy(&destination.meta, &self.templateMeta, sizeof(FitsMetadata))
+        minimumShiftX: int = 0
+        maximumShiftX: int = 0
+        minimumShiftY: int = 0
+        maximumShiftY: int = 0
+        cropMarginX: int = 0
+        cropMarginY: int = 0
+        hasRotation: int = 0
+        frameIndex: int = 0
+        while frameIndex < self.pathCount
+            minimumShiftX = min(minimumShiftX, self.shiftsX[frameIndex])
+            maximumShiftX = max(maximumShiftX, self.shiftsX[frameIndex])
+            minimumShiftY = min(minimumShiftY, self.shiftsY[frameIndex])
+            maximumShiftY = max(maximumShiftY, self.shiftsY[frameIndex])
+            if self.rotations[frameIndex] < -0.0001f Or self.rotations[frameIndex] > 0.0001f then hasRotation = 1
+            centerX: double = (double)(self.width - 1) * 0.5
+            centerY: double = (double)(self.height - 1) * 0.5
+            cosine: double = (double)self.cosines[frameIndex]
+            sine: double = (double)self.sines[frameIndex]
+            transformedCenterX: double = cosine * centerX - sine * centerY + (double)self.translationsX[frameIndex]
+            transformedCenterY: double = sine * centerX + cosine * centerY + (double)self.translationsY[frameIndex]
+            frameMarginX: int = (int)ceil(fabs(transformedCenterX - centerX) + fabs(1.0 - cosine) * centerX + fabs(sine) * centerY) + 1
+            frameMarginY: int = (int)ceil(fabs(transformedCenterY - centerY) + fabs(sine) * centerX + fabs(1.0 - cosine) * centerY) + 1
+            cropMarginX = max(cropMarginX, frameMarginX)
+            cropMarginY = max(cropMarginY, frameMarginY)
+            frameIndex += 1
+        end
+        if !hasRotation then
+            cropMarginX = 0
+            cropMarginY = 0
+        end
+        cropLeft: int = max(0, maximumShiftX)
+        cropTop: int = max(0, maximumShiftY)
+        cropRight: int = min(self.width - 1, self.width - 1 + minimumShiftX)
+        cropBottom: int = min(self.height - 1, self.height - 1 + minimumShiftY)
+        if hasRotation then
+            cropLeft = 0
+            cropTop = 0
+            cropRight = self.width - 2
+            cropBottom = self.height - 2
+        end
+        outputWidth: int = (cropRight - cropLeft + 1) * self.integrationScale
+        outputHeight: int = (cropBottom - cropTop + 1) * self.integrationScale
+        if outputWidth <= 0 Or outputHeight <= 0 then
+            strncpy(self.error, "Registered frames have no common image area", 255)
+            return 0
+        end
+        outputPlaneSize: int = outputWidth * outputHeight
+        outputSampleCount: int = outputPlaneSize * self.channels
+        destination.meta.width = outputWidth
+        destination.meta.height = outputHeight
+        if self.integrationScale > 1 then
+            destination.meta.pixelSizeX /= (double)self.integrationScale
+            destination.meta.pixelSizeY /= (double)self.integrationScale
+        end
+        destination.meta.channels = self.channels
+        destination.meta.sampleCount = outputSampleCount
+        if self.channels >= 3 then
+            destination.meta.naxis = 3
+            destination.meta.bayerPattern[0] = 0
+        end
+        destination.samples = (float*)malloc(outputSampleCount * sizeof(float))
+        if destination.samples = NULL then
+            strncpy(self.error, "Not enough memory for registered stack output", 255)
+            return 0
+        end
+        inputPlaneSize: int = self.integrationWidth * self.integrationHeight
+        channel: int = 0
+        while channel < self.channels
+            outputY: int = 0
+            while outputY < outputHeight
+                outputX: int = 0
+                while outputX < outputWidth
+                    inputIndex: int = channel * inputPlaneSize + (outputY + cropTop * self.integrationScale) * self.integrationWidth + outputX + cropLeft * self.integrationScale
+                    outputIndex: int = channel * outputPlaneSize + outputY * outputWidth + outputX
+                    if self.finalWeights[inputIndex] > 0.0 then
+                        destination.samples[outputIndex] = (float)(self.finalSums[inputIndex] / self.finalWeights[inputIndex])
+                    else
+                        destination.samples[outputIndex] = (float)self.means[inputIndex]
+                    end
+                    outputX += 1
+                end
+                outputY += 1
+            end
+            channel += 1
+        end
+        # Keep stacked samples in their measured RGB balance. NEUTRAL BG is a render-time option.
+        destination.meta.stackCount = self.integratedFrameCount
+        destination.meta.totalExposure = self.totalExposure
+        destination.meta.valid = 1
+        destination.loaded = 1
+        strncpy(destination.path, "Registered sigma-clipped stack (memory)", 511)
+        FitsRecalculateStats(destination)
+        return 1
+    end
+
+    function Run(calibration: AstroCalibrationSet*, sigma: float, maximumShift: int, destination: FitsImage*) -> int
+        if self.pathCount <= 0 then
+            strncpy(self.error, "No FITS lights were queued", 255)
+            return 0
+        end
+        if calibration = NULL Or destination = NULL then return 0
+        self.progressPhase = 2
+        if !self.FirstPass(calibration, maximumShift) then return 0
+        if !self.RejectionPass(calibration, sigma) then return 0
+        return self.Finish(destination)
+    end
+end
+
+function AstroFrameLoadMain(user: void*) -> int
+    context: AstroFrameLoadContext* = (AstroFrameLoadContext*)user
+    frame: FitsImage* = New FitsImage()
+    if !frame.Load(context->path) then
+        delete frame
+        context->frame = NULL
+        context->loaded = 0
+        return 1
+    end
+    context->frame = (void*)frame
+    context->loaded = 1
+    return 0
+end
+
+function AstroPrepareWorkerMain(user: void*) -> int
+    context: AstroPrepareWorkerContext* = (AstroPrepareWorkerContext*)user
+    stacker: RegisteredSigmaStacker* = (RegisteredSigmaStacker*)context->stacker
+    calibration: AstroCalibrationSet* = (AstroCalibrationSet*)context->calibration
+    frame: FitsImage* = (FitsImage*)context->frame
+    prepared: float* = context->preparedSamples
+    planeSize: int = stacker.width * stacker.height
+    y: int = context->rowStart
+    while y < context->rowEnd
+        x: int = 0
+        while x < stacker.width
+            index: int = y * stacker.width + x
+            if stacker.bayerCode <> 0 then
+                AstroStackDebayerPixel(calibration, frame, stacker.bayerCode, x, y, &prepared[index], &prepared[planeSize + index], &prepared[planeSize * 2 + index])
+            else
+                channel: int = 0
+                while channel < stacker.channels
+                    sourceIndex: int = channel * planeSize + index
+                    if calibration.dark = NULL And calibration.flat = NULL then
+                        prepared[sourceIndex] = frame.samples[sourceIndex]
+                    else
+                        prepared[sourceIndex] = calibration.CorrectedSample(frame, sourceIndex, channel)
+                    end
+                    channel += 1
+                end
+            end
+            x += 1
+        end
+        y += 1
+    end
+    return 0
+end
+
+function AstroSigmaFirstWorkerMain(user: void*) -> int
+    context: AstroSigmaWorkerContext* = (AstroSigmaWorkerContext*)user
+    stacker: RegisteredSigmaStacker* = (RegisteredSigmaStacker*)context->stacker
+    calibration: AstroCalibrationSet* = (AstroCalibrationSet*)context->calibration
+    frame: FitsImage* = (FitsImage*)context->frame
+    preparedSamples: float* = context->preparedSamples
+    sourcePlaneSize: int = stacker.width * stacker.height
+    destinationPlaneSize: int = stacker.integrationWidth * stacker.integrationHeight
+    scale: double = (double)stacker.integrationScale
+    translateX: double = (double)stacker.translationsX[context->frameIndex]
+    translateY: double = (double)stacker.translationsY[context->frameIndex]
+    cosine: double = (double)stacker.cosines[context->frameIndex]
+    sine: double = (double)stacker.sines[context->frameIndex]
+    y: int = context->rowStart
+    while y < context->rowEnd
+        x: int = 0
+        while x < stacker.integrationWidth
+            targetX: double = (double)x / scale
+            targetY: double = (double)y / scale
+            relativeX: double = targetX - translateX
+            relativeY: double = targetY - translateY
+            sourceX: double = cosine * relativeX + sine * relativeY
+            sourceY: double = 0.0 - sine * relativeX + cosine * relativeY
+            if sourceX >= 0.0 And sourceX < (double)(stacker.width - 1) And sourceY >= 0.0 And sourceY < (double)(stacker.height - 1) then
+                sourceX0: int = (int)sourceX
+                sourceY0: int = (int)sourceY
+                fractionX: double = sourceX - (double)sourceX0
+                fractionY: double = sourceY - (double)sourceY0
+                sourceOffset: int = sourceY0 * stacker.width + sourceX0
+                destinationOffset: int = y * stacker.integrationWidth + x
+                c: int = 0
+                while c < stacker.channels
+                        sourcePlaneOffset: int = c * sourcePlaneSize
+                        destinationPlaneOffset: int = c * destinationPlaneSize
+                        value: double = 0.0
+                        coverage: double = 1.0
+                        normalizationX: double = sourceX
+                        normalizationY: double = sourceY
+                        if stacker.integrationScale > 1 then
+                            drizzleSample: AstroDrizzleSample
+                            AstroDrizzleGather(preparedSamples, stacker.width, stacker.height, c, stacker.integrationScale, (double)stacker.drizzlePixfrac, translateX, translateY, cosine, sine, x, y, &drizzleSample)
+                            value = drizzleSample.value
+                            coverage = drizzleSample.coverage
+                            normalizationX = drizzleSample.sourceX
+                            normalizationY = drizzleSample.sourceY
+                        else
+                            top: double = (double)preparedSamples[sourcePlaneOffset + sourceOffset] + ((double)preparedSamples[sourcePlaneOffset + sourceOffset + 1] - (double)preparedSamples[sourcePlaneOffset + sourceOffset]) * fractionX
+                            bottom: double = (double)preparedSamples[sourcePlaneOffset + sourceOffset + stacker.width] + ((double)preparedSamples[sourcePlaneOffset + sourceOffset + stacker.width + 1] - (double)preparedSamples[sourcePlaneOffset + sourceOffset + stacker.width]) * fractionX
+                            value = top + (bottom - top) * fractionY
+                        end
+                        if coverage > 0.000000001 then
+                            if stacker.localNormalization then
+                                value -= stacker.LocalBackgroundOffset(c, normalizationX, normalizationY)
+                            else
+                                value -= (double)stacker.backgroundOffsets[context->frameIndex][c]
+                            end
+                            destinationIndex: int = destinationPlaneOffset + destinationOffset
+                            newCount: int = stacker.counts[destinationIndex] + 1
+                            delta: double = value - stacker.means[destinationIndex]
+                            stacker.means[destinationIndex] += delta / (double)newCount
+                            delta2: double = value - stacker.means[destinationIndex]
+                            stacker.m2[destinationIndex] += delta * delta2
+                            stacker.counts[destinationIndex] = newCount
+                        end
+                        c += 1
+                end
+            end
+            x += 1
+        end
+        y += 1
+    end
+    return 0
+end
+
+function AstroSigmaRejectWorkerMain(user: void*) -> int
+    context: AstroSigmaWorkerContext* = (AstroSigmaWorkerContext*)user
+    stacker: RegisteredSigmaStacker* = (RegisteredSigmaStacker*)context->stacker
+    calibration: AstroCalibrationSet* = (AstroCalibrationSet*)context->calibration
+    frame: FitsImage* = (FitsImage*)context->frame
+    preparedSamples: float* = context->preparedSamples
+    sourcePlaneSize: int = stacker.width * stacker.height
+    destinationPlaneSize: int = stacker.integrationWidth * stacker.integrationHeight
+    scale: double = (double)stacker.integrationScale
+    translateX: double = (double)stacker.translationsX[context->frameIndex]
+    translateY: double = (double)stacker.translationsY[context->frameIndex]
+    cosine: double = (double)stacker.cosines[context->frameIndex]
+    sine: double = (double)stacker.sines[context->frameIndex]
+    rejected: int64 = 0
+    y: int = context->rowStart
+    while y < context->rowEnd
+        x: int = 0
+        while x < stacker.integrationWidth
+            targetX: double = (double)x / scale
+            targetY: double = (double)y / scale
+            relativeX: double = targetX - translateX
+            relativeY: double = targetY - translateY
+            sourceX: double = cosine * relativeX + sine * relativeY
+            sourceY: double = 0.0 - sine * relativeX + cosine * relativeY
+            if sourceX >= 0.0 And sourceX < (double)(stacker.width - 1) And sourceY >= 0.0 And sourceY < (double)(stacker.height - 1) then
+                sourceX0: int = (int)sourceX
+                sourceY0: int = (int)sourceY
+                fractionX: double = sourceX - (double)sourceX0
+                fractionY: double = sourceY - (double)sourceY0
+                sourceOffset: int = sourceY0 * stacker.width + sourceX0
+                destinationOffset: int = y * stacker.integrationWidth + x
+                c: int = 0
+                while c < stacker.channels
+                        sourcePlaneOffset: int = c * sourcePlaneSize
+                        destinationPlaneOffset: int = c * destinationPlaneSize
+                        value: double = 0.0
+                        coverage: double = 1.0
+                        normalizationX: double = sourceX
+                        normalizationY: double = sourceY
+                        if stacker.integrationScale > 1 then
+                            drizzleSample: AstroDrizzleSample
+                            AstroDrizzleGather(preparedSamples, stacker.width, stacker.height, c, stacker.integrationScale, (double)stacker.drizzlePixfrac, translateX, translateY, cosine, sine, x, y, &drizzleSample)
+                            value = drizzleSample.value
+                            coverage = drizzleSample.coverage
+                            normalizationX = drizzleSample.sourceX
+                            normalizationY = drizzleSample.sourceY
+                        else
+                            top: double = (double)preparedSamples[sourcePlaneOffset + sourceOffset] + ((double)preparedSamples[sourcePlaneOffset + sourceOffset + 1] - (double)preparedSamples[sourcePlaneOffset + sourceOffset]) * fractionX
+                            bottom: double = (double)preparedSamples[sourcePlaneOffset + sourceOffset + stacker.width] + ((double)preparedSamples[sourcePlaneOffset + sourceOffset + stacker.width + 1] - (double)preparedSamples[sourcePlaneOffset + sourceOffset + stacker.width]) * fractionX
+                            value = top + (bottom - top) * fractionY
+                        end
+                        if coverage > 0.000000001 then
+                            if stacker.localNormalization then
+                                value -= stacker.LocalBackgroundOffset(c, normalizationX, normalizationY)
+                            else
+                                value -= (double)stacker.backgroundOffsets[context->frameIndex][c]
+                            end
+                            destinationIndex: int = destinationPlaneOffset + destinationOffset
+                            accepted: int = 1
+                            sampleN: int = stacker.counts[destinationIndex]
+                            if sampleN >= 3 then
+                                variance: double = stacker.m2[destinationIndex] / (double)(sampleN - 1)
+                                if variance > 0.000000001 then
+                                    signedDeviation: double = value - stacker.means[destinationIndex]
+                                    deviation: double = signedDeviation
+                                    if deviation < 0.0 then deviation = -deviation
+                                    limit: double = (double)context->sigma * sqrt(variance)
+                                    if deviation > limit then
+                                        if stacker.winsorizedClipping then
+                                            value = stacker.means[destinationIndex] + (signedDeviation < 0.0 ? 0.0 - limit : limit)
+                                            rejected += 1
+                                        else
+                                            accepted = 0
+                                        end
+                                    end
+                                end
+                            end
+                            if accepted then
+                                stacker.finalSums[destinationIndex] += value * context->weight * coverage
+                                stacker.finalWeights[destinationIndex] += context->weight * coverage
+                            else
+                                rejected += 1
+                            end
+                        end
+                        c += 1
+                end
+            end
+            x += 1
+        end
+        y += 1
+    end
+    context->rejected = rejected
+    return 0
+end

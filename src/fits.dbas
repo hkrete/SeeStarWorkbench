@@ -1,0 +1,602 @@
+from "../../../include/stdlib.dbas" import *
+from "../../../include/stdio.dbas" import *
+from "../../../include/string.dbas" import *
+from "../../../include/math.dbas" import *
+
+!define FITS_OK 0
+!define FITS_ERROR_OPEN 1
+!define FITS_ERROR_HEADER 2
+!define FITS_ERROR_FORMAT 3
+!define FITS_ERROR_MEMORY 4
+!define FITS_ERROR_TRUNCATED 5
+
+struct FitsMetadata
+    valid: int
+    bitpix: int
+    naxis: int
+    width: int
+    height: int
+    channels: int
+    headerBytes: int
+    sampleCount: int
+    fileBytes: int
+    bzero: double
+    bscale: double
+    exposure: double
+    totalExposure: double
+    temperature: double
+    ra: double
+    dec: double
+    siteLongitude: double
+    siteLatitude: double
+    focalLength: double
+    aperture: double
+    pixelSizeX: double
+    pixelSizeY: double
+    gain: int
+    focusPosition: int
+    stackCount: int
+    dataMin: float
+    dataMax: float
+    dataMean: double
+    dataStdDev: double
+    channelMin: float[4]
+    channelMax: float[4]
+    channelMean: double[4]
+    objectName: char[128]
+    dateObserved: char[64]
+    filterName: char[32]
+    creator: char[64]
+    instrument: char[64]
+    imageType: char[32]
+    bayerPattern: char[16]
+end
+
+sub FitsTrim(text: char*)
+    if text = NULL then return
+    length: int = strlen(text)
+    while length > 0 And (text[length - 1] = 32 Or text[length - 1] = 9)
+        length -= 1
+        text[length] = 0
+    end
+    first: int = 0
+    while text[first] = 32 Or text[first] = 9
+        first += 1
+    end
+    if first > 0 then memmove(text, text + first, length - first + 1)
+end
+
+sub FitsCardKey(card: char*, key: char*)
+    memcpy(key, card, 8)
+    key[8] = 0
+    FitsTrim(key)
+end
+
+sub FitsCardValue(card: char*, value: char*)
+    value[0] = 0
+    if card[8] <> 61 then return
+    quoted: int = 0
+    outIndex: int = 0
+    i: int = 10
+    while i < 80 And outIndex < 159
+        ch: char = card[i]
+        if ch = 39 then quoted = !quoted
+        if ch = 47 And quoted = 0 then break
+        value[outIndex] = ch
+        outIndex += 1
+        i += 1
+    end
+    value[outIndex] = 0
+    FitsTrim(value)
+end
+
+sub FitsUnquote(value: char*, destination: char*, destinationSize: int)
+    destination[0] = 0
+    if value = NULL Or destinationSize <= 0 then return
+    start: int = 0
+    while value[start] = 32 Or value[start] = 9
+        start += 1
+    end
+    if value[start] = 39 then start += 1
+    finish: int = strlen(value)
+    while finish > start And (value[finish - 1] = 32 Or value[finish - 1] = 9)
+        finish -= 1
+    end
+    if finish > start And value[finish - 1] = 39 then finish -= 1
+    count: int = finish - start
+    if count >= destinationSize then count = destinationSize - 1
+    if count > 0 then memcpy(destination, value + start, count)
+    destination[count] = 0
+    FitsTrim(destination)
+end
+
+sub FitsApplyCard(meta: FitsMetadata*, key: char*, value: char*)
+    if strcmp(key, "BITPIX") = 0 then
+        meta.bitpix = atoi(value)
+    elif strcmp(key, "NAXIS") = 0 then
+        meta.naxis = atoi(value)
+    elif strcmp(key, "NAXIS1") = 0 then
+        meta.width = atoi(value)
+    elif strcmp(key, "NAXIS2") = 0 then
+        meta.height = atoi(value)
+    elif strcmp(key, "NAXIS3") = 0 then
+        meta.channels = atoi(value)
+    elif strcmp(key, "BZERO") = 0 then
+        meta.bzero = atof(value)
+    elif strcmp(key, "BSCALE") = 0 then
+        meta.bscale = atof(value)
+    elif strcmp(key, "EXPOSURE") = 0 then
+        meta.exposure = atof(value)
+    elif strcmp(key, "TOTALEXP") = 0 then
+        meta.totalExposure = atof(value)
+    elif strcmp(key, "CCD-TEMP") = 0 then
+        meta.temperature = atof(value)
+    elif strcmp(key, "RA") = 0 then
+        meta.ra = atof(value)
+    elif strcmp(key, "DEC") = 0 then
+        meta.dec = atof(value)
+    elif strcmp(key, "SITELONG") = 0 then
+        meta.siteLongitude = atof(value)
+    elif strcmp(key, "SITELAT") = 0 then
+        meta.siteLatitude = atof(value)
+    elif strcmp(key, "FOCALLEN") = 0 then
+        meta.focalLength = atof(value)
+    elif strcmp(key, "APERTURE") = 0 then
+        meta.aperture = atof(value)
+    elif strcmp(key, "XPIXSZ") = 0 then
+        meta.pixelSizeX = atof(value)
+    elif strcmp(key, "YPIXSZ") = 0 then
+        meta.pixelSizeY = atof(value)
+    elif strcmp(key, "GAIN") = 0 then
+        meta.gain = atoi(value)
+    elif strcmp(key, "FOCUSPOS") = 0 then
+        meta.focusPosition = atoi(value)
+    elif strcmp(key, "STACKCNT") = 0 then
+        meta.stackCount = atoi(value)
+    elif strcmp(key, "OBJECT") = 0 then
+        FitsUnquote(value, &meta.objectName[0], 128)
+    elif strcmp(key, "DATE-OBS") = 0 then
+        FitsUnquote(value, &meta.dateObserved[0], 64)
+    elif strcmp(key, "FILTER") = 0 then
+        FitsUnquote(value, &meta.filterName[0], 32)
+    elif strcmp(key, "CREATOR") = 0 then
+        FitsUnquote(value, &meta.creator[0], 64)
+    elif strcmp(key, "INSTRUME") = 0 then
+        FitsUnquote(value, &meta.instrument[0], 64)
+    elif strcmp(key, "IMAGETYP") = 0 then
+        FitsUnquote(value, &meta.imageType[0], 32)
+    elif strcmp(key, "BAYERPAT") = 0 then
+        FitsUnquote(value, &meta.bayerPattern[0], 16)
+    end
+end
+
+class FitsImage
+    meta: FitsMetadata
+    samples: float*
+    loaded: int
+    errorCode: int
+    error: char[256]
+    path: char[512]
+
+    sub __init__()
+        self.samples = NULL
+        self.loaded = 0
+        self.errorCode = FITS_OK
+        memset(&self.meta, 0, sizeof(FitsMetadata))
+        memset(self.error, 0, 256)
+        memset(self.path, 0, 512)
+    end
+
+    sub Clear()
+        if self.samples <> NULL then
+            free(self.samples)
+            self.samples = NULL
+        end
+        self.loaded = 0
+        self.errorCode = FITS_OK
+        memset(&self.meta, 0, sizeof(FitsMetadata))
+        memset(self.error, 0, 256)
+        memset(self.path, 0, 512)
+    end
+
+    sub Fail(code: int, message: char*)
+        self.errorCode = code
+        strncpy(self.error, message, 255)
+        self.error[255] = 0
+        self.loaded = 0
+    end
+
+    function Load(filePath: char*) -> int
+        self.Clear()
+        if filePath = NULL Or filePath[0] = 0 then
+            self.Fail(FITS_ERROR_OPEN, "No FITS file path was supplied")
+            return 0
+        end
+        fp: FILE* = fopen(filePath, "rb")
+        if fp = NULL then
+            self.Fail(FITS_ERROR_OPEN, "Could not open the FITS file")
+            return 0
+        end
+        strncpy(self.path, filePath, 511)
+        self.path[511] = 0
+        self.meta.bscale = 1.0
+        self.meta.bzero = 0.0
+        self.meta.channels = 1
+
+        card: char[81]
+        key: char[16]
+        value: char[160]
+        cardCount: int = 0
+        foundEnd: int = 0
+        while cardCount < 3600
+            if fread(card, 1, 80, fp) <> 80 then break
+            card[80] = 0
+            cardCount += 1
+            FitsCardKey(card, key)
+            if strcmp(key, "END") = 0 then
+                foundEnd = 1
+                break
+            end
+            FitsCardValue(card, value)
+            FitsApplyCard(&self.meta, key, value)
+        end
+        if foundEnd = 0 then
+            fclose(fp)
+            self.Fail(FITS_ERROR_HEADER, "FITS END card was not found")
+            return 0
+        end
+
+        self.meta.headerBytes = ((cardCount + 35) / 36) * 2880
+        if self.meta.width <= 0 Or self.meta.height <= 0 Or self.meta.channels <= 0 Or self.meta.channels > 4 then
+            fclose(fp)
+            self.Fail(FITS_ERROR_FORMAT, "Unsupported FITS dimensions or channel count")
+            return 0
+        end
+        bytesPerSample: int = 0
+        if self.meta.bitpix = 8 then
+            bytesPerSample = 1
+        elif self.meta.bitpix = 16 then
+            bytesPerSample = 2
+        elif self.meta.bitpix = 32 Or self.meta.bitpix = -32 then
+            bytesPerSample = 4
+        else
+            fclose(fp)
+            self.Fail(FITS_ERROR_FORMAT, "Supported BITPIX values are 8, 16, 32 and -32")
+            return 0
+        end
+
+        self.meta.sampleCount = self.meta.width * self.meta.height * self.meta.channels
+        dataBytes: int = self.meta.sampleCount * bytesPerSample
+        fseek(fp, 0, SEEK_END)
+        self.meta.fileBytes = ftell(fp)
+        if self.meta.fileBytes < self.meta.headerBytes + dataBytes then
+            fclose(fp)
+            self.Fail(FITS_ERROR_TRUNCATED, "FITS pixel payload is truncated")
+            return 0
+        end
+        raw: unsigned char* = (unsigned char*)malloc(dataBytes)
+        self.samples = (float*)malloc(self.meta.sampleCount * sizeof(float))
+        if raw = NULL Or self.samples = NULL then
+            if raw <> NULL then free(raw)
+            fclose(fp)
+            self.Fail(FITS_ERROR_MEMORY, "Not enough memory for FITS pixels")
+            return 0
+        end
+        fseek(fp, self.meta.headerBytes, SEEK_SET)
+        bytesRead: int = fread(raw, 1, dataBytes, fp)
+        fclose(fp)
+        if bytesRead <> dataBytes then
+            free(raw)
+            self.Fail(FITS_ERROR_TRUNCATED, "Could not read the complete FITS pixel payload")
+            return 0
+        end
+
+        i: int = 0
+        while i < self.meta.sampleCount
+            physical: double = 0.0
+            if self.meta.bitpix = 8 then
+                physical = (double)raw[i]
+            elif self.meta.bitpix = 16 then
+                offset: int = i * 2
+                unsignedValue: int = (int)raw[offset] * 256 + (int)raw[offset + 1]
+                signedValue: int = unsignedValue
+                if signedValue >= 32768 then signedValue -= 65536
+                physical = (double)signedValue
+            else
+                offset4: int = i * 4
+                bits: unsigned int = ((unsigned int)raw[offset4] << 24) | ((unsigned int)raw[offset4 + 1] << 16) | ((unsigned int)raw[offset4 + 2] << 8) | (unsigned int)raw[offset4 + 3]
+                if self.meta.bitpix = -32 then
+                    floatValue: float = 0.0f
+                    memcpy(&floatValue, &bits, 4)
+                    physical = (double)floatValue
+                else
+                    signed32: int = (int)bits
+                    physical = (double)signed32
+                end
+            end
+            self.samples[i] = (float)(physical * self.meta.bscale + self.meta.bzero)
+            i += 1
+        end
+        free(raw)
+        FitsRecalculateStats(self)
+        self.meta.valid = 1
+        self.loaded = 1
+        return 1
+    end
+
+    function Sample(x: int, y: int, channel: int) -> float
+        if self.samples = NULL then return 0.0f
+        if x < 0 then x = 0
+        if y < 0 then y = 0
+        if x >= self.meta.width then x = self.meta.width - 1
+        if y >= self.meta.height then y = self.meta.height - 1
+        if channel < 0 then channel = 0
+        if channel >= self.meta.channels then channel = self.meta.channels - 1
+        planeSize: int = self.meta.width * self.meta.height
+        return self.samples[channel * planeSize + y * self.meta.width + x]
+    end
+end
+
+sub FitsRecalculateStats(image: FitsImage*)
+    if image = NULL Or image.samples = NULL Or image.meta.sampleCount <= 0 then return
+    metadata: FitsMetadata* = &image.meta
+    sums: double[4] = {0.0, 0.0, 0.0, 0.0}
+    sumsSquared: double[4] = {0.0, 0.0, 0.0, 0.0}
+    metadata->dataMin = 2147483647.0f
+    metadata->dataMax = -2147483647.0f
+    c: int = 0
+    while c < 4
+        metadata->channelMin[c] = 2147483647.0f
+        metadata->channelMax[c] = -2147483647.0f
+        metadata->channelMean[c] = 0.0
+        c += 1
+    end
+    planeSize: int = metadata->width * metadata->height
+    i: int = 0
+    while i < metadata->sampleCount
+        value: float = image.samples[i]
+        channel: int = i / planeSize
+        if channel > 3 then channel = 3
+        if value < metadata->channelMin[channel] then metadata->channelMin[channel] = value
+        if value > metadata->channelMax[channel] then metadata->channelMax[channel] = value
+        if value < metadata->dataMin then metadata->dataMin = value
+        if value > metadata->dataMax then metadata->dataMax = value
+        sums[channel] += (double)value
+        sumsSquared[channel] += (double)value * (double)value
+        i += 1
+    end
+    totalSum: double = 0.0
+    totalSquared: double = 0.0
+    c = 0
+    while c < metadata->channels
+        metadata->channelMean[c] = sums[c] / (double)planeSize
+        totalSum += sums[c]
+        totalSquared += sumsSquared[c]
+        c += 1
+    end
+    metadata->dataMean = totalSum / (double)metadata->sampleCount
+    variance: double = totalSquared / (double)metadata->sampleCount - metadata->dataMean * metadata->dataMean
+    if variance < 0.0 then variance = 0.0
+    metadata->dataStdDev = sqrt(variance)
+end
+
+function FitsWriteCard(fp: FILE*, text: char*) -> int
+    card: char[80]
+    memset(card, 32, 80)
+    length: int = strlen(text)
+    if length > 80 then length = 80
+    if length > 0 then memcpy(card, text, length)
+    return fwrite(card, 1, 80, fp) = 80
+end
+
+function FitsWriteIntCard(fp: FILE*, key: char*, value: int, comment: char*) -> int
+    text: char[160]
+    if comment <> NULL And comment[0] <> 0 then
+        snprintf(text, 159, "%-8s= %20d / %s", key, value, comment)
+    else
+        snprintf(text, 159, "%-8s= %20d", key, value)
+    end
+    return FitsWriteCard(fp, text)
+end
+
+function FitsWriteDoubleCard(fp: FILE*, key: char*, value: double, comment: char*) -> int
+    text: char[160]
+    if comment <> NULL And comment[0] <> 0 then
+        snprintf(text, 159, "%-8s= %20.10f / %s", key, value, comment)
+    else
+        snprintf(text, 159, "%-8s= %20.10f", key, value)
+    end
+    return FitsWriteCard(fp, text)
+end
+
+function FitsWriteStringCard(fp: FILE*, key: char*, value: char*, comment: char*) -> int
+    if value = NULL Or value[0] = 0 then return 1
+    safe: char[69]
+    safeIndex: int = 0
+    sourceIndex: int = 0
+    while value[sourceIndex] <> 0 And safeIndex < 68
+        ch: char = value[sourceIndex]
+        safe[safeIndex] = ch = 39 ? 32 : ch
+        safeIndex += 1
+        sourceIndex += 1
+    end
+    safe[safeIndex] = 0
+    text: char[160]
+    if comment <> NULL And comment[0] <> 0 then
+        snprintf(text, 159, "%-8s= '%s' / %s", key, safe, comment)
+    else
+        snprintf(text, 159, "%-8s= '%s'", key, safe)
+    end
+    return FitsWriteCard(fp, text)
+end
+
+function FitsSaveInt16Scaled(image: FitsImage*, filePath: char*) -> int
+    if image = NULL Or !image.loaded Or image.samples = NULL then return 0
+    if filePath = NULL Or filePath[0] = 0 then return 0
+    metadata: FitsMetadata* = &image.meta
+    if metadata->width <= 0 Or metadata->height <= 0 Or metadata->channels <= 0 Or metadata->channels > 4 then return 0
+    sampleCount: int = metadata->width * metadata->height * metadata->channels
+    minimum: double = (double)metadata->dataMin
+    maximum: double = (double)metadata->dataMax
+    if maximum <= minimum then maximum = minimum + 1.0
+    scale: double = (maximum - minimum) / 65534.0
+    zero: double = (maximum + minimum) * 0.5
+    fp: FILE* = fopen(filePath, "wb")
+    if fp = NULL then return 0
+    cards: int = 0
+    ok: int = FitsWriteCard(fp, "SIMPLE  =                    T / conforms to FITS standard")
+    cards += 1
+    if ok then ok = FitsWriteIntCard(fp, "BITPIX", 16, "scaled signed 16-bit integer")
+    cards += 1
+    naxis: int = metadata->channels > 1 ? 3 : 2
+    if ok then ok = FitsWriteIntCard(fp, "NAXIS", naxis, "number of data axes")
+    cards += 1
+    if ok then ok = FitsWriteIntCard(fp, "NAXIS1", metadata->width, "image width")
+    cards += 1
+    if ok then ok = FitsWriteIntCard(fp, "NAXIS2", metadata->height, "image height")
+    cards += 1
+    if metadata->channels > 1 then
+        if ok then ok = FitsWriteIntCard(fp, "NAXIS3", metadata->channels, "color planes")
+        cards += 1
+    end
+    if ok then ok = FitsWriteDoubleCard(fp, "BZERO", zero, "physical zero point")
+    cards += 1
+    if ok then ok = FitsWriteDoubleCard(fp, "BSCALE", scale, "physical units per stored count")
+    cards += 1
+    if ok then ok = FitsWriteIntCard(fp, "STACKCNT", metadata->stackCount, "integrated source frames")
+    cards += 1
+    if ok then ok = FitsWriteStringCard(fp, "IMAGETYP", "STACKED", "processed image type")
+    cards += 1
+    if ok then ok = FitsWriteStringCard(fp, "CREATOR", "SeeStarWorkbench 0.6.5", "stacking application")
+    cards += 1
+    if ok then ok = FitsWriteCard(fp, "END")
+    cards += 1
+    headerBytesWritten: int = ftell(fp)
+    headerPadding: int = (2880 - (headerBytesWritten % 2880)) % 2880
+    padding: unsigned char[2880]
+    memset(padding, 32, 2880)
+    if ok And headerPadding > 0 then ok = fwrite(padding, 1, headerPadding, fp) = headerPadding
+    dataBytes: int = sampleCount * 2
+    raw: unsigned char* = NULL
+    if ok then raw = (unsigned char*)malloc(dataBytes)
+    if ok And raw = NULL then ok = 0
+    if ok then
+        index: int = 0
+        while index < sampleCount
+            stored: double = ((double)image.samples[index] - zero) / scale
+            if stored < -32768.0 then stored = -32768.0
+            if stored > 32767.0 then stored = 32767.0
+            signedValue: int = (int)stored
+            if stored >= 0.0 then
+                signedValue = (int)(stored + 0.5)
+            else
+                signedValue = (int)(stored - 0.5)
+            end
+            unsignedValue: int = signedValue
+            if unsignedValue < 0 then unsignedValue += 65536
+            offset: int = index * 2
+            raw[offset] = (unsigned char)((unsignedValue >> 8) & 255)
+            raw[offset + 1] = (unsigned char)(unsignedValue & 255)
+            index += 1
+        end
+        ok = fwrite(raw, 1, dataBytes, fp) = dataBytes
+    end
+    if raw <> NULL then free(raw)
+    dataPadding: int = (2880 - (dataBytes % 2880)) % 2880
+    memset(padding, 0, 2880)
+    if ok And dataPadding > 0 then ok = fwrite(padding, 1, dataPadding, fp) = dataPadding
+    fclose(fp)
+    if !ok then remove(filePath)
+    return ok
+end
+
+function FitsSaveFloat32(image: FitsImage*, filePath: char*) -> int
+    if image = NULL Or !image.loaded Or image.samples = NULL then return 0
+    if filePath = NULL Or filePath[0] = 0 then return 0
+    metadata: FitsMetadata* = &image.meta
+    if metadata->width <= 0 Or metadata->height <= 0 Or metadata->channels <= 0 Or metadata->channels > 4 then return 0
+    sampleCount: int = metadata->width * metadata->height * metadata->channels
+    fp: FILE* = fopen(filePath, "wb")
+    if fp = NULL then return 0
+    cards: int = 0
+    ok: int = FitsWriteCard(fp, "SIMPLE  =                    T / conforms to FITS standard")
+    cards += 1
+    if ok then ok = FitsWriteIntCard(fp, "BITPIX", -32, "32-bit IEEE floating point")
+    cards += 1
+    naxis: int = metadata->channels > 1 ? 3 : 2
+    if ok then ok = FitsWriteIntCard(fp, "NAXIS", naxis, "number of data axes")
+    cards += 1
+    if ok then ok = FitsWriteIntCard(fp, "NAXIS1", metadata->width, "image width")
+    cards += 1
+    if ok then ok = FitsWriteIntCard(fp, "NAXIS2", metadata->height, "image height")
+    cards += 1
+    if metadata->channels > 1 then
+        if ok then ok = FitsWriteIntCard(fp, "NAXIS3", metadata->channels, "color planes")
+        cards += 1
+    end
+    if ok then ok = FitsWriteCard(fp, "EXTEND  =                    T")
+    cards += 1
+    if ok then ok = FitsWriteDoubleCard(fp, "EXPOSURE", metadata->exposure, "seconds per source frame")
+    cards += 1
+    if ok then ok = FitsWriteDoubleCard(fp, "TOTALEXP", metadata->totalExposure, "integrated exposure seconds")
+    cards += 1
+    if ok then ok = FitsWriteIntCard(fp, "STACKCNT", metadata->stackCount, "integrated source frames")
+    cards += 1
+    if ok then ok = FitsWriteDoubleCard(fp, "RA", metadata->ra, "object right ascension degrees")
+    cards += 1
+    if ok then ok = FitsWriteDoubleCard(fp, "DEC", metadata->dec, "object declination degrees")
+    cards += 1
+    if ok then ok = FitsWriteDoubleCard(fp, "FOCALLEN", metadata->focalLength, "focal length mm")
+    cards += 1
+    if ok then ok = FitsWriteDoubleCard(fp, "XPIXSZ", metadata->pixelSizeX, "pixel width microns")
+    cards += 1
+    if ok then ok = FitsWriteDoubleCard(fp, "YPIXSZ", metadata->pixelSizeY, "pixel height microns")
+    cards += 1
+    if ok then ok = FitsWriteIntCard(fp, "GAIN", metadata->gain, "camera gain")
+    cards += 1
+    if ok then ok = FitsWriteStringCard(fp, "OBJECT", &metadata->objectName[0], "target")
+    if metadata->objectName[0] <> 0 then cards += 1
+    if ok then ok = FitsWriteStringCard(fp, "DATE-OBS", &metadata->dateObserved[0], "reference observation")
+    if metadata->dateObserved[0] <> 0 then cards += 1
+    if ok then ok = FitsWriteStringCard(fp, "FILTER", &metadata->filterName[0], "filter")
+    if metadata->filterName[0] <> 0 then cards += 1
+    if ok then ok = FitsWriteStringCard(fp, "INSTRUME", &metadata->instrument[0], "camera")
+    if metadata->instrument[0] <> 0 then cards += 1
+    if ok then ok = FitsWriteStringCard(fp, "IMAGETYP", "STACKED", "processed image type")
+    cards += 1
+    if ok then ok = FitsWriteStringCard(fp, "CREATOR", "SeeStarWorkbench 0.6.5", "stacking application")
+    cards += 1
+    if ok then ok = FitsWriteCard(fp, "END")
+    cards += 1
+    headerBytesWritten: int = ftell(fp)
+    headerPadding: int = (2880 - (headerBytesWritten % 2880)) % 2880
+    padding: unsigned char[2880]
+    memset(padding, 32, 2880)
+    if ok And headerPadding > 0 then ok = fwrite(padding, 1, headerPadding, fp) = headerPadding
+    dataBytes: int = sampleCount * 4
+    raw: unsigned char* = NULL
+    if ok then raw = (unsigned char*)malloc(dataBytes)
+    if ok And raw = NULL then ok = 0
+    if ok then
+        index: int = 0
+        while index < sampleCount
+            bits: unsigned int = 0
+            sample: float = image.samples[index]
+            memcpy(&bits, &sample, 4)
+            offset: int = index * 4
+            raw[offset] = (unsigned char)((bits >> 24) & 255)
+            raw[offset + 1] = (unsigned char)((bits >> 16) & 255)
+            raw[offset + 2] = (unsigned char)((bits >> 8) & 255)
+            raw[offset + 3] = (unsigned char)(bits & 255)
+            index += 1
+        end
+        ok = fwrite(raw, 1, dataBytes, fp) = dataBytes
+    end
+    if raw <> NULL then free(raw)
+    dataPadding: int = (2880 - (dataBytes % 2880)) % 2880
+    memset(padding, 0, 2880)
+    if ok And dataPadding > 0 then ok = fwrite(padding, 1, dataPadding, fp) = dataPadding
+    fclose(fp)
+    if !ok then remove(filePath)
+    return ok
+end

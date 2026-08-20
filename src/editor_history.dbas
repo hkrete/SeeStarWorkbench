@@ -1,0 +1,109 @@
+from "../../../include/stdlib.dbas" import *
+from "../../../include/string.dbas" import *
+
+!define ASTRO_EDITOR_HISTORY_CAPACITY 64
+
+struct AstroEditorState
+    blackPoint: float
+    whitePoint: float
+    gammaValue: float
+    stretchValue: float
+    saturation: float
+    contrast: float
+    warmth: float
+    whiteBalance: float
+    highlights: float
+    sharpen: float
+    shadows: float
+    redBalance: float
+    greenBalance: float
+    blueBalance: float
+    neutralBackground: int
+    extractBackground: int
+    lightPollution: float
+    hyperbolicStretch: int
+    denoise: float
+    detail: float
+    trails: float
+    starProtection: float
+    starReduction: float
+    cropEnabled: int
+    cropApplied: int
+    cropLeft: float
+    cropTop: float
+    cropRight: float
+    cropBottom: float
+    cropAspectMode: int
+    flipVertical: int
+    flipHorizontal: int
+    rotationQuarterTurns: int
+    showHistogram: int
+    showClippingWarnings: int
+    viewMode: int
+    curveChannel: int
+    masterCurve: float[5]
+    redCurve: float[5]
+    greenCurve: float[5]
+    blueCurve: float[5]
+end
+
+class AstroEditorHistory
+    undoStates: AstroEditorState[64]
+    redoStates: AstroEditorState[64]
+    undoCount: int
+    redoCount: int
+
+    sub __init__()
+        self.Clear()
+    end
+
+    sub Clear()
+        self.undoCount = 0
+        self.redoCount = 0
+    end
+
+    sub Checkpoint(state: AstroEditorState*)
+        if state = NULL then return
+        if self.undoCount >= ASTRO_EDITOR_HISTORY_CAPACITY then
+            memmove(&self.undoStates[0], &self.undoStates[1], (ASTRO_EDITOR_HISTORY_CAPACITY - 1) * sizeof(AstroEditorState))
+            self.undoCount = ASTRO_EDITOR_HISTORY_CAPACITY - 1
+        end
+        memcpy(&self.undoStates[self.undoCount], state, sizeof(AstroEditorState))
+        self.undoCount += 1
+        self.redoCount = 0
+    end
+
+    function Undo(current: AstroEditorState*, restored: AstroEditorState*) -> int
+        if current = NULL Or restored = NULL Or self.undoCount <= 0 then return 0
+        if self.redoCount >= ASTRO_EDITOR_HISTORY_CAPACITY then
+            memmove(&self.redoStates[0], &self.redoStates[1], (ASTRO_EDITOR_HISTORY_CAPACITY - 1) * sizeof(AstroEditorState))
+            self.redoCount = ASTRO_EDITOR_HISTORY_CAPACITY - 1
+        end
+        memcpy(&self.redoStates[self.redoCount], current, sizeof(AstroEditorState))
+        self.redoCount += 1
+        self.undoCount -= 1
+        memcpy(restored, &self.undoStates[self.undoCount], sizeof(AstroEditorState))
+        return 1
+    end
+
+    function Redo(current: AstroEditorState*, restored: AstroEditorState*) -> int
+        if current = NULL Or restored = NULL Or self.redoCount <= 0 then return 0
+        if self.undoCount >= ASTRO_EDITOR_HISTORY_CAPACITY then
+            memmove(&self.undoStates[0], &self.undoStates[1], (ASTRO_EDITOR_HISTORY_CAPACITY - 1) * sizeof(AstroEditorState))
+            self.undoCount = ASTRO_EDITOR_HISTORY_CAPACITY - 1
+        end
+        memcpy(&self.undoStates[self.undoCount], current, sizeof(AstroEditorState))
+        self.undoCount += 1
+        self.redoCount -= 1
+        memcpy(restored, &self.redoStates[self.redoCount], sizeof(AstroEditorState))
+        return 1
+    end
+
+    property int CanUndo
+        get: return self.undoCount > 0
+    end
+
+    property int CanRedo
+        get: return self.redoCount > 0
+    end
+end

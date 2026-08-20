@@ -1,0 +1,51 @@
+from "../../../include/string.dbas" import *
+
+!define ASTRO_MAX_STACK_FILES 4096
+
+class AstroSession
+    stackPaths: char[4096][512]
+    stackCount: int
+    activePath: char[512]
+    dirty: int
+
+    sub __init__()
+        memset(self.stackPaths, 0, ASTRO_MAX_STACK_FILES * 512)
+        memset(self.activePath, 0, 512)
+        self.stackCount = 0
+        self.dirty = 0
+    end
+
+    function Contains(path: char*) -> int
+        i: int = 0
+        while i < self.stackCount
+            if strcmp(&self.stackPaths[i][0], path) = 0 then return 1
+            i += 1
+        end
+        return 0
+    end
+
+    function Add(path: char*) -> int
+        if path = NULL Or path[0] = 0 Or self.stackCount >= ASTRO_MAX_STACK_FILES then return 0
+        if self.Contains(path) then return 1
+        strncpy(&self.stackPaths[self.stackCount][0], path, 511)
+        self.stackPaths[self.stackCount][511] = 0
+        self.stackCount += 1
+        self.dirty = 1
+        return 1
+    end
+
+    sub ClearStack()
+        memset(self.stackPaths, 0, ASTRO_MAX_STACK_FILES * 512)
+        self.stackCount = 0
+        self.dirty = 1
+    end
+
+    sub SetActive(path: char*)
+        if path = NULL then
+            self.activePath[0] = 0
+        else
+            strncpy(self.activePath, path, 511)
+            self.activePath[511] = 0
+        end
+    end
+end

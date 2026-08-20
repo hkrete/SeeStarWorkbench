@@ -1,0 +1,134 @@
+class AstroCalibrationSet
+    dark: FitsImage*
+    flat: FitsImage*
+    flatMean: double[4]
+    darkPath: char[512]
+    flatPath: char[512]
+    error: char[256]
+
+    sub __init__()
+        self.dark = NULL
+        self.flat = NULL
+        memset(self.flatMean, 0, 4 * sizeof(double))
+        memset(self.darkPath, 0, 512)
+        memset(self.flatPath, 0, 512)
+        memset(self.error, 0, 256)
+    end
+
+    sub ClearDark()
+        if self.dark <> NULL then
+            self.dark.Clear()
+            delete self.dark
+            self.dark = NULL
+        end
+        self.darkPath[0] = 0
+    end
+
+    sub ClearFlat()
+        if self.flat <> NULL then
+            self.flat.Clear()
+            delete self.flat
+            self.flat = NULL
+        end
+        memset(self.flatMean, 0, 4 * sizeof(double))
+        self.flatPath[0] = 0
+    end
+
+    sub Clear()
+        self.ClearDark()
+        self.ClearFlat()
+        self.error[0] = 0
+    end
+
+    function Matches(image: FitsImage*, calibration: FitsImage*) -> int
+        if image = NULL Or calibration = NULL then return 0
+        return image.meta.width = calibration.meta.width And image.meta.height = calibration.meta.height And image.meta.channels = calibration.meta.channels
+    end
+
+    function LoadDark(path: char*) -> int
+        candidate: FitsImage* = New FitsImage()
+        if !candidate.Load(path) then
+            snprintf(self.error, 255, "Dark load failed: %s", candidate.error)
+            candidate.Clear()
+            delete candidate
+            return 0
+        end
+        self.ClearDark()
+        self.dark = candidate
+        strncpy(self.darkPath, path, 511)
+        self.darkPath[511] = 0
+        return 1
+    end
+
+    function LoadFlat(path: char*) -> int
+        candidate: FitsImage* = New FitsImage()
+        if !candidate.Load(path) then
+            snprintf(self.error, 255, "Flat load failed: %s", candidate.error)
+            candidate.Clear()
+            delete candidate
+            return 0
+        end
+        self.ClearFlat()
+        self.flat = candidate
+        planeSize: int = candidate.meta.width * candidate.meta.height
+        c: int = 0
+        while c < candidate.meta.channels
+            sum: double = 0.0
+            i: int = 0
+            while i < planeSize
+                sum += (double)candidate.samples[c * planeSize + i]
+                i += 1
+            end
+            self.flatMean[c] = sum / (double)planeSize
+            c += 1
+        end
+        strncpy(self.flatPath, path, 511)
+        self.flatPath[511] = 0
+        return 1
+    end
+
+    function ValidateFor(image: FitsImage*) -> int
+        if image = NULL then return 0
+        if self.dark <> NULL And !self.Matches(image, self.dark) then
+            strncpy(self.error, "Dark dimensions/channels do not match the light frame", 255)
+            return 0
+        end
+        if self.flat <> NULL And !self.Matches(image, self.flat) then
+            strncpy(self.error, "Flat dimensions/channels do not match the light frame", 255)
+            return 0
+        end
+        return 1
+    end
+
+    function CorrectedSample(image: FitsImage*, index: int, channel: int) -> float
+        value: float = image.samples[index]
+        darkValue: float = 0.0f
+        darkImage: FitsImage* = NULL
+        flatImage: FitsImage* = NULL
+        darkSamples: float* = NULL
+        flatSamples: float* = NULL
+        if self.dark <> NULL then
+            darkImage = self.dark
+            darkSamples = darkImage.samples
+            darkValue = darkSamples[index]
+            value -= darkValue
+        end
+        if self.flat <> NULL then
+            flatImage = self.flat
+            flatSamples = flatImage.samples
+            flatValue: float = flatSamples[index]
+            if self.dark <> NULL then flatValue -= darkValue
+            normalization: float = (float)self.flatMean[channel]
+            if self.dark <> NULL then
+                darkImage = self.dark
+                darkMetadata: FitsMetadata* = &darkImage.meta
+                normalization -= (float)darkMetadata->channelMean[channel]
+            end
+            if normalization < 0.000001f then normalization = 1.0f
+            normalizedFlat: float = flatValue / normalization
+            if normalizedFlat < 0.05f then normalizedFlat = 0.05f
+            value /= normalizedFlat
+        end
+        return value
+    end
+end

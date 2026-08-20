@@ -1,0 +1,105 @@
+class AstroAutoStackSelector
+    acceptedPaths: char[4096][512]
+    acceptedCount: int
+    examinedCount: int
+    rejectedLoad: int
+    rejectedGeometry: int
+    rejectedQuality: int
+    referenceWidth: int
+    referenceHeight: int
+    referenceChannels: int
+    referenceMeta: FitsMetadata
+    referenceCatalog: AstroStarCatalog*
+    minimumScore: float
+    maximumShift: int
+    error: char[256]
+
+    sub __init__()
+        self.referenceCatalog = NULL
+        self.minimumScore = ASTRO_MIN_REGISTRATION_SCORE
+        self.maximumShift = 64
+        self.Clear()
+    end
+
+    sub Clear()
+        if self.referenceCatalog <> NULL then
+            delete self.referenceCatalog
+            self.referenceCatalog = NULL
+        end
+        memset(self.acceptedPaths, 0, 4096 * 512)
+        self.acceptedCount = 0
+        self.examinedCount = 0
+        self.rejectedLoad = 0
+        self.rejectedGeometry = 0
+        self.rejectedQuality = 0
+        self.referenceWidth = 0
+        self.referenceHeight = 0
+        self.referenceChannels = 0
+        memset(&self.referenceMeta, 0, sizeof(FitsMetadata))
+        self.error[0] = 0
+    end
+
+    function StoreAccepted(path: char*) -> int
+        if self.acceptedCount >= 4096 then
+            strncpy(self.error, "Auto stack reached the 4096-frame session limit", 255)
+            return 0
+        end
+        strncpy(&self.acceptedPaths[self.acceptedCount][0], path, 511)
+        self.acceptedPaths[self.acceptedCount][511] = 0
+        self.acceptedCount += 1
+        return 1
+    end
+
+    function Consider(path: char*, calibration: AstroCalibrationSet*) -> int
+        self.examinedCount += 1
+        frame: FitsImage* = New FitsImage()
+        if !frame.Load(path) then
+            self.rejectedLoad += 1
+            delete frame
+            return 0
+        end
+        if calibration = NULL Or !calibration.ValidateFor(frame) then
+            self.rejectedGeometry += 1
+            frame.Clear()
+            delete frame
+            return 0
+        end
+        catalog: AstroStarCatalog* = New AstroStarCatalog()
+        catalog.Build(frame, calibration)
+        if catalog.count < 3 Or frame.meta.dataStdDev <= 0.000001 then
+            self.rejectedQuality += 1
+            delete catalog
+            frame.Clear()
+            delete frame
+            return 0
+        end
+
+        accepted: int = 0
+        if self.referenceCatalog = NULL then
+            self.referenceWidth = frame.meta.width
+            self.referenceHeight = frame.meta.height
+            self.referenceChannels = frame.meta.channels
+            memcpy(&self.referenceMeta, &frame.meta, sizeof(FitsMetadata))
+            self.referenceCatalog = catalog
+            catalog = NULL
+            accepted = self.StoreAccepted(path)
+        elif !AstroCompatibleLight(&self.referenceMeta, &frame.meta) then
+            self.rejectedGeometry += 1
+        else
+            registration: AstroRegistrationResult
+            if AstroEstimateTranslation(self.referenceCatalog, catalog, self.maximumShift, &registration) And registration.score >= self.minimumScore then
+                accepted = self.StoreAccepted(path)
+            else
+                self.rejectedQuality += 1
+            end
+        end
+        if catalog <> NULL then delete catalog
+        frame.Clear()
+        delete frame
+        return accepted
+    end
+
+    function RejectedCount() -> int
+        return self.rejectedLoad + self.rejectedGeometry + self.rejectedQuality
+    end
+end

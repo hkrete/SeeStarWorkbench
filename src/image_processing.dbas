@@ -1,0 +1,1294 @@
+from "fits.dbas" import *
+from "../../../include/math.dbas" import log, powf, sqrt, fabs
+
+function AstroClamp(value: float, minimum: float, maximum: float) -> float
+    if value < minimum then return minimum
+    if value > maximum then return maximum
+    return value
+end
+
+function AstroCompareFloat(left: void*, right: void*) -> int
+    leftValue: float = *((float*)left)
+    rightValue: float = *((float*)right)
+    if leftValue < rightValue then return -1
+    if leftValue > rightValue then return 1
+    return 0
+end
+
+function AstroApplyMasterCurve(value: float, points: float*) -> float
+    value = AstroClamp(value, 0.0f, 1.0f)
+    if points = NULL then return value
+    scaled: float = value * 4.0f
+    segment: int = (int)scaled
+    if segment >= 4 then return AstroClamp(points[4], 0.0f, 1.0f)
+    fraction: float = scaled - (float)segment
+    first: float = AstroClamp(points[segment], 0.0f, 1.0f)
+    second: float = AstroClamp(points[segment + 1], first, 1.0f)
+    return first + (second - first) * fraction
+end
+
+function AstroApplyStretch(value: float, strength: float, mode: int) -> float
+    value = AstroClamp(value, 0.0f, 1.0f)
+    if strength < 0.01f then strength = 0.01f
+    if mode = 1 then
+        return AstroClamp((value * (1.0f + strength)) / (1.0f + strength * value), 0.0f, 1.0f)
+    end
+    denominator: float = (float)log((double)(1.0f + strength))
+    return (float)log((double)(1.0f + strength * value)) / denominator
+end
+
+sub AstroDenoisePass(pixels: unsigned char*, width: int, height: int, radius: int, amount: float)
+    if pixels = NULL Or width < 3 Or height < 3 Or amount <= 0.0f then return
+    temporary: unsigned char* = (unsigned char*)malloc(width * height * 4)
+    if temporary = NULL then return
+    amount = AstroClamp(amount, 0.0f, 1.0f)
+    rangeScale: float = 7.0f + amount * 42.0f
+    y: int = 0
+    while y < height
+        x: int = 0
+        while x < width
+            destination: int = (y * width + x) * 4
+            centerBlue: float = (float)pixels[destination]
+            centerGreen: float = (float)pixels[destination + 1]
+            centerRed: float = (float)pixels[destination + 2]
+            centerLuma: float = centerRed * 0.2126f + centerGreen * 0.7152f + centerBlue * 0.0722f
+            weightedBlue: float = 0.0f
+            weightedGreen: float = 0.0f
+            weightedRed: float = 0.0f
+            totalWeight: float = 0.0f
+            offsetY: int = -radius
+            while offsetY <= radius
+                sampleY: int = min(height - 1, max(0, y + offsetY))
+                offsetX: int = -radius
+                while offsetX <= radius
+                    sampleX: int = min(width - 1, max(0, x + offsetX))
+                    sampleIndex: int = (sampleY * width + sampleX) * 4
+                    sampleBlue: float = (float)pixels[sampleIndex]
+                    sampleGreen: float = (float)pixels[sampleIndex + 1]
+                    sampleRed: float = (float)pixels[sampleIndex + 2]
+                    sampleLuma: float = sampleRed * 0.2126f + sampleGreen * 0.7152f + sampleBlue * 0.0722f
+                    lumaDifference: float = (float)fabs((double)(sampleLuma - centerLuma))
+                    spatialDistance: float = (float)(offsetX * offsetX + offsetY * offsetY)
+                    spatialWeight: float = 1.0f / (1.0f + spatialDistance)
+                    rangeWeight: float = 1.0f / (1.0f + lumaDifference / rangeScale)
+                    weight: float = spatialWeight * rangeWeight
+                    weightedBlue += sampleBlue * weight
+                    weightedGreen += sampleGreen * weight
+                    weightedRed += sampleRed * weight
+                    totalWeight += weight
+                    offsetX += 1
+                end
+                offsetY += 1
+            end
+            if totalWeight > 0.0001f then
+                filteredBlue: float = weightedBlue / totalWeight
+                filteredGreen: float = weightedGreen / totalWeight
+                filteredRed: float = weightedRed / totalWeight
+                filteredLuma: float = filteredRed * 0.2126f + filteredGreen * 0.7152f + filteredBlue * 0.0722f
+                edgeFactor: float = AstroClamp(1.0f - (float)fabs((double)(centerLuma - filteredLuma)) / 48.0f, 0.18f, 1.0f)
+                blend: float = amount * 0.78f * edgeFactor
+                temporary[destination] = (unsigned char)AstroClamp(centerBlue + (filteredBlue - centerBlue) * blend, 0.0f, 255.0f)
+                temporary[destination + 1] = (unsigned char)AstroClamp(centerGreen + (filteredGreen - centerGreen) * blend, 0.0f, 255.0f)
+                temporary[destination + 2] = (unsigned char)AstroClamp(centerRed + (filteredRed - centerRed) * blend, 0.0f, 255.0f)
+            else
+                temporary[destination] = pixels[destination]
+                temporary[destination + 1] = pixels[destination + 1]
+                temporary[destination + 2] = pixels[destination + 2]
+            end
+            temporary[destination + 3] = 255
+            x += 1
+        end
+        y += 1
+    end
+    memcpy(pixels, temporary, width * height * 4)
+    free(temporary)
+end
+sub AstroApplyMultiscaleDenoise(pixels: unsigned char*, width: int, height: int, strength: float)
+    strength = AstroClamp(strength, 0.0f, 1.0f)
+    if strength <= 0.0f then return
+    AstroDenoisePass(pixels, width, height, 1, strength * 0.95f)
+    AstroDenoisePass(pixels, width, height, 2, strength * 0.65f)
+end
+
+sub AstroApplyDetail(pixels: unsigned char*, width: int, height: int, strength: float)
+    strength = AstroClamp(strength, 0.0f, 1.0f)
+    if pixels = NULL Or width < 3 Or height < 3 Or strength <= 0.0f then return
+    temporary: unsigned char* = (unsigned char*)malloc(width * height * 4)
+    if temporary = NULL then return
+    memcpy(temporary, pixels, width * height * 4)
+    y: int = 1
+    while y < height - 1
+        x: int = 1
+        while x < width - 1
+            destination: int = (y * width + x) * 4
+            luminance: float = (float)pixels[destination + 2] * 0.2126f + (float)pixels[destination + 1] * 0.7152f + (float)pixels[destination + 0] * 0.0722f
+            signalMask: float = AstroClamp((luminance - 10.0f) / 42.0f, 0.0f, 1.0f)
+            channel: int = 0
+            while channel < 3
+                average: float = ((float)pixels[((y - 1) * width + x) * 4 + channel] + (float)pixels[((y + 1) * width + x) * 4 + channel] + (float)pixels[(y * width + x - 1) * 4 + channel] + (float)pixels[(y * width + x + 1) * 4 + channel]) * 0.25f
+                center: float = (float)pixels[destination + channel]
+                detail: float = center - average
+                detailMask: float = AstroClamp(((float)fabs((double)detail) - 1.5f) / 12.0f, 0.0f, 1.0f)
+                enhanced: float = center + detail * strength * 1.4f * signalMask * detailMask
+                temporary[destination + channel] = (unsigned char)AstroClamp(enhanced, 0.0f, 255.0f)
+                channel += 1
+            end
+            x += 1
+        end
+        y += 1
+    end
+    memcpy(pixels, temporary, width * height * 4)
+    free(temporary)
+end
+
+sub AstroApplySharpen(pixels: unsigned char*, width: int, height: int, strength: float)
+    strength = AstroClamp(strength, 0.0f, 1.0f)
+    if pixels = NULL Or width < 3 Or height < 3 Or strength <= 0.0f then return
+    temporary: unsigned char* = (unsigned char*)malloc(width * height * 4)
+    if temporary = NULL then return
+    memcpy(temporary, pixels, width * height * 4)
+    y: int = 1
+    while y < height - 1
+        x: int = 1
+        while x < width - 1
+            centerIndex: int = (y * width + x) * 4
+            channel: int = 0
+            while channel < 3
+                average: float = ((float)pixels[((y - 1) * width + x) * 4 + channel] + (float)pixels[((y + 1) * width + x) * 4 + channel] + (float)pixels[(y * width + x - 1) * 4 + channel] + (float)pixels[(y * width + x + 1) * 4 + channel]) * 0.25f
+                center: float = (float)pixels[centerIndex + channel]
+                edge: float = center - average
+                amount: float = AstroClamp((float)fabs((double)edge) - 1.5f, 0.0f, 40.0f) / 40.0f
+                temporary[centerIndex + channel] = (unsigned char)AstroClamp(center + edge * strength * 1.8f * amount, 0.0f, 255.0f)
+                channel += 1
+            end
+            x += 1
+        end
+        y += 1
+    end
+    memcpy(pixels, temporary, width * height * 4)
+    free(temporary)
+end
+sub AstroSuppressTrails(pixels: unsigned char*, width: int, height: int, strength: float)
+    strength = AstroClamp(strength, 0.0f, 1.0f)
+    if pixels = NULL Or width < 7 Or height < 7 Or strength <= 0.0f then return
+    temporary: unsigned char* = (unsigned char*)malloc(width * height * 4)
+    if temporary = NULL then return
+    memcpy(temporary, pixels, width * height * 4)
+    y: int = 3
+    while y < height - 3
+        x: int = 3
+        while x < width - 3
+            centerIndex: int = (y * width + x) * 4
+            center: float = ((float)pixels[centerIndex] + (float)pixels[centerIndex + 1] + (float)pixels[centerIndex + 2]) / 3.0f
+            left: float = ((float)pixels[(y * width + x - 2) * 4] + (float)pixels[(y * width + x - 2) * 4 + 1] + (float)pixels[(y * width + x - 2) * 4 + 2]) / 3.0f
+            right: float = ((float)pixels[(y * width + x + 2) * 4] + (float)pixels[(y * width + x + 2) * 4 + 1] + (float)pixels[(y * width + x + 2) * 4 + 2]) / 3.0f
+            up: float = ((float)pixels[((y - 2) * width + x) * 4] + (float)pixels[((y - 2) * width + x) * 4 + 1] + (float)pixels[((y - 2) * width + x) * 4 + 2]) / 3.0f
+            down: float = ((float)pixels[((y + 2) * width + x) * 4] + (float)pixels[((y + 2) * width + x) * 4 + 1] + (float)pixels[((y + 2) * width + x) * 4 + 2]) / 3.0f
+            continuity: float = min(left, right)
+            across: float = (up + down) * 0.5f
+            orientation: int = 0
+            verticalContinuity: float = min(up, down)
+            if verticalContinuity > continuity then
+                continuity = verticalContinuity
+                across = (left + right) * 0.5f
+                orientation = 1
+            end
+            upperLeftIndex: int = ((y - 2) * width + x - 2) * 4
+            lowerRightIndex: int = ((y + 2) * width + x + 2) * 4
+            upperRightIndex: int = ((y - 2) * width + x + 2) * 4
+            lowerLeftIndex: int = ((y + 2) * width + x - 2) * 4
+            upperLeft: float = ((float)pixels[upperLeftIndex] + (float)pixels[upperLeftIndex + 1] + (float)pixels[upperLeftIndex + 2]) / 3.0f
+            lowerRight: float = ((float)pixels[lowerRightIndex] + (float)pixels[lowerRightIndex + 1] + (float)pixels[lowerRightIndex + 2]) / 3.0f
+            upperRight: float = ((float)pixels[upperRightIndex] + (float)pixels[upperRightIndex + 1] + (float)pixels[upperRightIndex + 2]) / 3.0f
+            lowerLeft: float = ((float)pixels[lowerLeftIndex] + (float)pixels[lowerLeftIndex + 1] + (float)pixels[lowerLeftIndex + 2]) / 3.0f
+            diagonalDownContinuity: float = min(upperLeft, lowerRight)
+            if diagonalDownContinuity > continuity then
+                continuity = diagonalDownContinuity
+                across = (upperRight + lowerLeft) * 0.5f
+                orientation = 2
+            end
+            diagonalUpContinuity: float = min(lowerLeft, upperRight)
+            if diagonalUpContinuity > continuity then
+                continuity = diagonalUpContinuity
+                across = (upperLeft + lowerRight) * 0.5f
+                orientation = 3
+            end
+            if continuity > across + 12.0f And center > across + 16.0f then
+                mask: float = AstroClamp((continuity - across - 12.0f) / 36.0f, 0.0f, 1.0f) * strength
+                channel: int = 0
+                while channel < 3
+                    replacement: float = 0.0f
+                    if orientation = 0 then
+                        replacement = ((float)pixels[((y - 2) * width + x) * 4 + channel] + (float)pixels[((y + 2) * width + x) * 4 + channel]) * 0.5f
+                    elif orientation = 1 then
+                        replacement = ((float)pixels[(y * width + x - 2) * 4 + channel] + (float)pixels[(y * width + x + 2) * 4 + channel]) * 0.5f
+                    elif orientation = 2 then
+                        replacement = ((float)pixels[upperRightIndex + channel] + (float)pixels[lowerLeftIndex + channel]) * 0.5f
+                    else
+                        replacement = ((float)pixels[upperLeftIndex + channel] + (float)pixels[lowerRightIndex + channel]) * 0.5f
+                    end
+                    source: float = (float)pixels[centerIndex + channel]
+                    temporary[centerIndex + channel] = (unsigned char)AstroClamp(source + (replacement - source) * mask, 0.0f, 255.0f)
+                    channel += 1
+                end
+            end
+            x += 1
+        end
+        y += 1
+    end
+    memcpy(pixels, temporary, width * height * 4)
+    free(temporary)
+end
+
+sub AstroBuildStarMask(pixels: unsigned char*, width: int, height: int, mask: unsigned char*)
+    if pixels = NULL Or mask = NULL Or width < 5 Or height < 5 then return
+    memset(mask, 0, width * height)
+    scale: int = min(4, max(1, max(width, height) / 700))
+    sampleRadius: int = scale * 2
+    maskRadius: int = scale * 4
+    maskRadiusSquared: int = maskRadius * maskRadius
+    y: int = sampleRadius
+    while y < height - sampleRadius
+        x: int = sampleRadius
+        while x < width - sampleRadius
+            index: int = (y * width + x) * 4
+            center: int = ((int)pixels[index] + (int)pixels[index + 1] + (int)pixels[index + 2]) / 3
+            leftIndex: int = (y * width + x - sampleRadius) * 4
+            rightIndex: int = (y * width + x + sampleRadius) * 4
+            upIndex: int = ((y - sampleRadius) * width + x) * 4
+            downIndex: int = ((y + sampleRadius) * width + x) * 4
+            leftValue: int = ((int)pixels[leftIndex] + (int)pixels[leftIndex + 1] + (int)pixels[leftIndex + 2]) / 3
+            rightValue: int = ((int)pixels[rightIndex] + (int)pixels[rightIndex + 1] + (int)pixels[rightIndex + 2]) / 3
+            upValue: int = ((int)pixels[upIndex] + (int)pixels[upIndex + 1] + (int)pixels[upIndex + 2]) / 3
+            downValue: int = ((int)pixels[downIndex] + (int)pixels[downIndex + 1] + (int)pixels[downIndex + 2]) / 3
+            neighborAverage: int = (leftValue + rightValue + upValue + downValue) / 4
+            if center >= 120 And center - neighborAverage >= 6 And center >= leftValue And center >= rightValue And center >= upValue And center >= downValue then
+                radiusY: int = -maskRadius
+                while radiusY <= maskRadius
+                    radiusX: int = -maskRadius
+                    while radiusX <= maskRadius
+                        targetX: int = x + radiusX
+                        targetY: int = y + radiusY
+                        distanceSquared: int = radiusX * radiusX + radiusY * radiusY
+                        if targetX >= 0 And targetX < width And targetY >= 0 And targetY < height And distanceSquared <= maskRadiusSquared then
+                            maskValue: int = 255 - distanceSquared * 220 / max(1, maskRadiusSquared)
+                            maskIndex: int = targetY * width + targetX
+                            if maskValue > (int)mask[maskIndex] then mask[maskIndex] = (unsigned char)maskValue
+                        end
+                        radiusX += 1
+                    end
+                    radiusY += 1
+                end
+            end
+            x += scale
+        end
+        y += scale
+    end
+end
+
+sub AstroRestoreProtectedStars(pixels: unsigned char*, source: unsigned char*, mask: unsigned char*, width: int, height: int, strength: float)
+    if pixels = NULL Or source = NULL Or mask = NULL Or strength <= 0.0f then return
+    strength = AstroClamp(strength, 0.0f, 1.0f)
+    pixelIndex: int = 0
+    while pixelIndex < width * height
+        amount: float = strength * (float)mask[pixelIndex] / 255.0f
+        channel: int = 0
+        while channel < 3
+            offset: int = pixelIndex * 4 + channel
+            restored: float = (float)pixels[offset] + ((float)source[offset] - (float)pixels[offset]) * amount
+            pixels[offset] = (unsigned char)AstroClamp(restored, 0.0f, 255.0f)
+            channel += 1
+        end
+        pixelIndex += 1
+    end
+end
+
+sub AstroReduceStars(pixels: unsigned char*, mask: unsigned char*, width: int, height: int, strength: float)
+    if pixels = NULL Or mask = NULL Or strength <= 0.0f Or width < 3 Or height < 3 then return
+    strength = AstroClamp(strength, 0.0f, 1.0f)
+    source: unsigned char* = (unsigned char*)malloc(width * height * 4)
+    if source = NULL then return
+    memcpy(source, pixels, width * height * 4)
+    resolutionScale: int = min(4, max(1, max(width, height) / 700))
+    radius: int = max(1, resolutionScale + (int)(strength * (float)resolutionScale))
+    y: int = radius
+    while y < height - radius
+        x: int = radius
+        while x < width - radius
+            pixelIndex: int = y * width + x
+            if mask[pixelIndex] > 0 then
+                offset: int = pixelIndex * 4
+                center: float = ((float)source[offset] + (float)source[offset + 1] + (float)source[offset + 2]) / 3.0f
+                minimum: float = center
+                neighborY: int = -radius
+                while neighborY <= radius
+                    neighborX: int = -radius
+                    while neighborX <= radius
+                        neighborOffset: int = ((y + neighborY) * width + x + neighborX) * 4
+                        neighbor: float = ((float)source[neighborOffset] + (float)source[neighborOffset + 1] + (float)source[neighborOffset + 2]) / 3.0f
+                        if neighbor < minimum then minimum = neighbor
+                        neighborX += 1
+                    end
+                    neighborY += 1
+                end
+                if center > 0.0f then
+                    amount: float = strength * 0.78f * (float)mask[pixelIndex] / 255.0f
+                    colorScale: float = 1.0f + (minimum / center - 1.0f) * amount
+                    channel: int = 0
+                    while channel < 3
+                        pixels[offset + channel] = (unsigned char)AstroClamp((float)source[offset + channel] * colorScale, 0.0f, 255.0f)
+                        channel += 1
+                    end
+                end
+            end
+            x += 1
+        end
+        y += 1
+    end
+    free(source)
+end
+
+!define ASTRO_BAYER_NONE 0
+!define ASTRO_BAYER_RGGB 1
+!define ASTRO_BAYER_BGGR 2
+!define ASTRO_BAYER_GRBG 3
+!define ASTRO_BAYER_GBRG 4
+
+function AstroBayerPatternCode(pattern: char*) -> int
+    if pattern = NULL Or pattern[0] = 0 then return ASTRO_BAYER_NONE
+    if strcmp(pattern, "RGGB") = 0 then return ASTRO_BAYER_RGGB
+    if strcmp(pattern, "BGGR") = 0 then return ASTRO_BAYER_BGGR
+    if strcmp(pattern, "GRBG") = 0 then return ASTRO_BAYER_GRBG
+    if strcmp(pattern, "GBRG") = 0 then return ASTRO_BAYER_GBRG
+    return ASTRO_BAYER_NONE
+end
+
+# Returns 0=red, 1=green, 2=blue for a Bayer mosaic coordinate.
+function AstroBayerColorAt(patternCode: int, x: int, y: int) -> int
+    evenX: int = (x % 2) = 0
+    evenY: int = (y % 2) = 0
+    if patternCode = ASTRO_BAYER_RGGB then
+        if evenY then return evenX ? 0 : 1
+        return evenX ? 1 : 2
+    elif patternCode = ASTRO_BAYER_BGGR then
+        if evenY then return evenX ? 2 : 1
+        return evenX ? 1 : 0
+    elif patternCode = ASTRO_BAYER_GRBG then
+        if evenY then return evenX ? 1 : 0
+        return evenX ? 2 : 1
+    elif patternCode = ASTRO_BAYER_GBRG then
+        if evenY then return evenX ? 1 : 2
+        return evenX ? 0 : 1
+    end
+    return 1
+end
+
+function AstroRawSample(samples: float*, width: int, height: int, x: int, y: int) -> float
+    if x < 0 then x = 0
+    if y < 0 then y = 0
+    if x >= width then x = width - 1
+    if y >= height then y = height - 1
+    return samples[y * width + x]
+end
+
+sub AstroDebayerPixel(samples: float*, width: int, height: int, patternCode: int, x: int, y: int, red: float*, green: float*, blue: float*)
+    center: float = AstroRawSample(samples, width, height, x, y)
+    horizontal: float = (AstroRawSample(samples, width, height, x - 1, y) + AstroRawSample(samples, width, height, x + 1, y)) * 0.5f
+    vertical: float = (AstroRawSample(samples, width, height, x, y - 1) + AstroRawSample(samples, width, height, x, y + 1)) * 0.5f
+    crossAverage: float = (horizontal + vertical) * 0.5f
+    diagonal: float = (AstroRawSample(samples, width, height, x - 1, y - 1) + AstroRawSample(samples, width, height, x + 1, y - 1) + AstroRawSample(samples, width, height, x - 1, y + 1) + AstroRawSample(samples, width, height, x + 1, y + 1)) * 0.25f
+    color: int = AstroBayerColorAt(patternCode, x, y)
+    if color = 0 then
+        *red = center
+        *green = crossAverage
+        *blue = diagonal
+    elif color = 2 then
+        *red = diagonal
+        *green = crossAverage
+        *blue = center
+    else
+        *green = center
+        if AstroBayerColorAt(patternCode, x + 1, y) = 0 then
+            *red = horizontal
+            *blue = vertical
+        else
+            *red = vertical
+            *blue = horizontal
+        end
+    end
+end
+
+struct AstroRenderParams
+    blackPoint: float
+    whitePoint: float
+    gammaValue: float
+    stretchValue: float
+    saturation: float
+    redBalance: float
+    greenBalance: float
+    blueBalance: float
+    extractBackground: float
+    denoiseStrength: float
+    detailStrength: float
+    trailStrength: float
+    cropLeft: float
+    cropTop: float
+    cropRight: float
+    cropBottom: float
+    starProtection: float
+    starReduction: float
+    warmth: float
+    whiteBalance: float
+    highlights: float
+    sharpenStrength: float
+    shadows: float
+    contrast: float
+    flipVertical: int
+    flipHorizontal: int
+    neutralizeBackground: int
+    stretchMode: int
+    rotationQuarterTurns: int
+end
+
+sub AstroInitRenderParams(p: AstroRenderParams*)
+    if p = NULL then return
+    p->blackPoint = 0.0f
+    p->whitePoint = 1.0f
+    p->gammaValue = 1.0f
+    p->stretchValue = 14.0f
+    p->saturation = 1.0f
+    p->redBalance = 1.0f
+    p->greenBalance = 1.0f
+    p->blueBalance = 1.0f
+    p->extractBackground = 0.0f
+    p->denoiseStrength = 0.0f
+    p->detailStrength = 0.0f
+    p->trailStrength = 0.0f
+    p->cropLeft = 0.0f
+    p->cropTop = 0.0f
+    p->cropRight = 1.0f
+    p->cropBottom = 1.0f
+    p->starProtection = 0.0f
+    p->starReduction = 0.0f
+    p->warmth = 0.0f
+    p->whiteBalance = 0.0f
+    p->highlights = 0.0f
+    p->sharpenStrength = 0.0f
+    p->shadows = 0.0f
+    p->contrast = 1.0f
+    p->flipVertical = 0
+    p->flipHorizontal = 0
+    p->neutralizeBackground = 0
+    p->stretchMode = 0
+    p->rotationQuarterTurns = 0
+end
+
+class AstroImageProcessor
+    image: FitsImage*
+    pixels: unsigned char*
+    outputWidth: int
+    outputHeight: int
+    histogram: int[256]
+    histogramPeak: int
+    histogramRed: int[256]
+    histogramGreen: int[256]
+    histogramBlue: int[256]
+    histogramRedPeak: int
+    histogramGreenPeak: int
+    histogramBluePeak: int
+    suggestedBlack: float
+    suggestedWhite: float
+    medianValue: float
+    clippedPercent: float
+    starEstimate: int
+
+    suggestedRedBalance: float
+    suggestedGreenBalance: float
+    suggestedBlueBalance: float
+    backgroundRed: float
+    backgroundGreen: float
+    backgroundBlue: float
+    backgroundValid: int
+    backgroundGrid: float[192]
+    backgroundFloor: float
+    backgroundChannelFloor: float[3]
+    backgroundGridValid: int
+
+    sub __init__()
+        self.image = NULL
+        self.pixels = NULL
+        self.outputWidth = 0
+        self.outputHeight = 0
+        self.histogramPeak = 1
+        self.histogramRedPeak = 1
+        self.histogramGreenPeak = 1
+        self.histogramBluePeak = 1
+        self.suggestedBlack = 0.0f
+        self.suggestedWhite = 1.0f
+        self.medianValue = 0.0f
+        self.clippedPercent = 0.0f
+        self.starEstimate = 0
+        self.suggestedRedBalance = 1.0f
+        self.suggestedGreenBalance = 1.0f
+        self.suggestedBlueBalance = 1.0f
+        self.backgroundRed = 0.0f
+        self.backgroundGreen = 0.0f
+        self.backgroundBlue = 0.0f
+        self.backgroundValid = 0
+        memset(self.backgroundGrid, 0, 192 * sizeof(float))
+        self.backgroundFloor = 0.0f
+        memset(self.backgroundChannelFloor, 0, 3 * sizeof(float))
+        self.backgroundGridValid = 0
+        memset(self.histogram, 0, 256 * sizeof(int))
+        memset(self.histogramRed, 0, 256 * sizeof(int))
+        memset(self.histogramGreen, 0, 256 * sizeof(int))
+        memset(self.histogramBlue, 0, 256 * sizeof(int))
+    end
+
+    sub ClearPixels()
+        if self.pixels <> NULL then
+            free(self.pixels)
+            self.pixels = NULL
+        end
+        self.outputWidth = 0
+        self.outputHeight = 0
+    end
+
+    sub UpdateRenderedHistogram()
+        memset(self.histogram, 0, 256 * sizeof(int))
+        memset(self.histogramRed, 0, 256 * sizeof(int))
+        memset(self.histogramGreen, 0, 256 * sizeof(int))
+        memset(self.histogramBlue, 0, 256 * sizeof(int))
+        self.histogramPeak = 1
+        self.histogramRedPeak = 1
+        self.histogramGreenPeak = 1
+        self.histogramBluePeak = 1
+        if self.pixels = NULL Or self.outputWidth <= 0 Or self.outputHeight <= 0 then return
+        pixelCount: int = self.outputWidth * self.outputHeight
+        clipped: int = 0
+        pixelIndex: int = 0
+        while pixelIndex < pixelCount
+            offset: int = pixelIndex * 4
+            blue: int = (int)self.pixels[offset]
+            green: int = (int)self.pixels[offset + 1]
+            red: int = (int)self.pixels[offset + 2]
+            luminance: int = min(255, max(0, (red * 54 + green * 183 + blue * 19) / 256))
+            self.histogram[luminance] += 1
+            self.histogramRed[red] += 1
+            self.histogramGreen[green] += 1
+            self.histogramBlue[blue] += 1
+            if red >= 254 Or green >= 254 Or blue >= 254 then clipped += 1
+            pixelIndex += 1
+        end
+        cumulative: int = 0
+        medianTarget: int = pixelCount / 2
+        medianFound: int = 0
+        bin: int = 0
+        while bin < 256
+            if self.histogram[bin] > self.histogramPeak then self.histogramPeak = self.histogram[bin]
+            if self.histogramRed[bin] > self.histogramRedPeak then self.histogramRedPeak = self.histogramRed[bin]
+            if self.histogramGreen[bin] > self.histogramGreenPeak then self.histogramGreenPeak = self.histogramGreen[bin]
+            if self.histogramBlue[bin] > self.histogramBluePeak then self.histogramBluePeak = self.histogramBlue[bin]
+            cumulative += self.histogram[bin]
+            if !medianFound And cumulative >= medianTarget then
+                self.medianValue = (float)bin
+                medianFound = 1
+            end
+            bin += 1
+        end
+        self.clippedPercent = (float)clipped * 100.0f / (float)pixelCount
+    end
+
+    function LuminanceAt(index: int) -> float
+        image: FitsImage* = self.image
+        metadata: FitsMetadata* = &image->meta
+        samples: float* = image->samples
+        planeSize: int = metadata->width * metadata->height
+        if metadata->channels >= 3 then
+            r: float = samples[index]
+            g: float = samples[planeSize + index]
+            b: float = samples[planeSize * 2 + index]
+            return r * 0.2126f + g * 0.7152f + b * 0.0722f
+        end
+        bayerCode: int = AstroBayerPatternCode(metadata->bayerPattern)
+        if bayerCode <> ASTRO_BAYER_NONE then
+            x: int = index % metadata->width
+            y: int = index / metadata->width
+            r: float = 0.0f
+            g: float = 0.0f
+            b: float = 0.0f
+            AstroDebayerPixel(samples, metadata->width, metadata->height, bayerCode, x, y, &r, &g, &b)
+            return r * 0.2126f + g * 0.7152f + b * 0.0722f
+        end
+        return samples[index]
+    end
+
+    sub Analyze()
+        memset(self.histogram, 0, 256 * sizeof(int))
+        memset(self.histogramRed, 0, 256 * sizeof(int))
+        memset(self.histogramGreen, 0, 256 * sizeof(int))
+        memset(self.histogramBlue, 0, 256 * sizeof(int))
+        self.histogramPeak = 1
+        self.histogramRedPeak = 1
+        self.histogramGreenPeak = 1
+        self.histogramBluePeak = 1
+        self.suggestedBlack = 0.0f
+        self.suggestedWhite = 1.0f
+        self.medianValue = 0.0f
+        self.clippedPercent = 0.0f
+        self.starEstimate = 0
+        # reset suggested balances
+        self.suggestedRedBalance = 1.0f
+        self.suggestedGreenBalance = 1.0f
+        self.suggestedBlueBalance = 1.0f
+        self.backgroundRed = 0.0f
+        self.backgroundGreen = 0.0f
+        self.backgroundBlue = 0.0f
+        self.backgroundValid = 0
+
+        image: FitsImage* = self.image
+        if image = NULL then return
+        if image->loaded = 0 then return
+        metadata: FitsMetadata* = &image->meta
+
+        dataRange: float = metadata->dataMax - metadata->dataMin
+        if dataRange <= 0.000001f then dataRange = 1.0f
+        pixelCount: int = metadata->width * metadata->height
+        bayerCode: int = AstroBayerPatternCode(metadata->bayerPattern)
+        stepSize: int = (pixelCount + 749999) / 750000
+        if stepSize < 1 then stepSize = 1
+        sampleCapacity: int = (pixelCount + stepSize - 1) / stepSize
+        luminanceSamples: float* = (float*)malloc(sampleCapacity * sizeof(float))
+        sampled: int = 0
+        clipped: int = 0
+        i: int = 0
+        bin: int = 0
+
+        redSum: double = 0.0
+        greenSum: double = 0.0
+        blueSum: double = 0.0
+        sumCount: int = 0
+
+        while i < pixelCount
+            lum: float = self.LuminanceAt(i)
+            if luminanceSamples <> NULL And sampled < sampleCapacity then luminanceSamples[sampled] = lum
+            normalized: float = (lum - metadata->dataMin) / dataRange
+            bin = (int)(normalized * 255.0f)
+            if bin < 0 then bin = 0
+            if bin > 255 then bin = 255
+            self.histogram[bin] += 1
+            if metadata->channels >= 3 Or bayerCode <> ASTRO_BAYER_NONE then
+                samples: float* = image->samples
+                redValue: float = samples[i]
+                greenValue: float = redValue
+                blueValue: float = redValue
+                if metadata->channels >= 3 then
+                    greenValue = samples[pixelCount + i]
+                    blueValue = samples[pixelCount * 2 + i]
+                else
+                    sampleX: int = i % metadata->width
+                    sampleY: int = i / metadata->width
+                    AstroDebayerPixel(samples, metadata->width, metadata->height, bayerCode, sampleX, sampleY, &redValue, &greenValue, &blueValue)
+                end
+                redBin: int = (int)(((redValue - metadata->dataMin) / dataRange) * 255.0f)
+                greenBin: int = (int)(((greenValue - metadata->dataMin) / dataRange) * 255.0f)
+                blueBin: int = (int)(((blueValue - metadata->dataMin) / dataRange) * 255.0f)
+                if redBin < 0 then redBin = 0
+                if redBin > 255 then redBin = 255
+                if greenBin < 0 then greenBin = 0
+                if greenBin > 255 then greenBin = 255
+                if blueBin < 0 then blueBin = 0
+                if blueBin > 255 then blueBin = 255
+                self.histogramRed[redBin] += 1
+                self.histogramGreen[greenBin] += 1
+                self.histogramBlue[blueBin] += 1
+
+                redSum += (double)redValue
+                greenSum += (double)greenValue
+                blueSum += (double)blueValue
+                sumCount += 1
+            end
+            if bin >= 254 then clipped += 1
+            sampled += 1
+            i += stepSize
+        end
+        if luminanceSamples <> NULL And sampled > 0 then
+            qsort(luminanceSamples, sampled, sizeof(float), (void*)AstroCompareFloat)
+            blackIndex: int = (sampled - 1) / 100
+            medianIndex: int = (sampled - 1) / 2
+            whiteIndex: int = ((sampled - 1) * 999) / 1000
+            blackValue: float = luminanceSamples[blackIndex]
+            whiteValue: float = luminanceSamples[whiteIndex]
+            self.suggestedBlack = AstroClamp((blackValue - metadata->dataMin) / dataRange, 0.0f, 1.0f)
+            self.medianValue = luminanceSamples[medianIndex]
+            # Headroom above the 99.9th percentile so bright cores retain detail
+            self.suggestedWhite = AstroClamp((whiteValue - metadata->dataMin) / dataRange * 1.35f + 0.02f, 0.0f, 1.0f)
+            free(luminanceSamples)
+        end
+        cumulative: int = 0
+        blackTarget: int = (int)((float)sampled * 0.01f)
+        medianTarget: int = sampled / 2
+        whiteTarget: int = (int)((float)sampled * 0.998f)
+        foundBlack: int = 0
+        foundMedian: int = 0
+        foundWhite: int = 0
+        bin = 0
+        while bin < 256
+            if self.histogram[bin] > self.histogramPeak then self.histogramPeak = self.histogram[bin]
+            if self.histogramRed[bin] > self.histogramRedPeak then self.histogramRedPeak = self.histogramRed[bin]
+            if self.histogramGreen[bin] > self.histogramGreenPeak then self.histogramGreenPeak = self.histogramGreen[bin]
+            if self.histogramBlue[bin] > self.histogramBluePeak then self.histogramBluePeak = self.histogramBlue[bin]
+            cumulative += self.histogram[bin]
+            bin += 1
+        end
+        if self.suggestedWhite <= self.suggestedBlack + 0.002f then self.suggestedWhite = min(1.0f, self.suggestedBlack + 0.12f)
+        self.clippedPercent = sampled > 0 ? ((float)clipped * 100.0f / (float)sampled) : 0.0f
+
+        # Suggest channel gains from mean sky so load/auto-stretch can neutralise OSC casts.
+        if sumCount > 0 And metadata->channels >= 3 then
+            meanR: float = (float)(redSum / (double)sumCount)
+            meanG: float = (float)(greenSum / (double)sumCount)
+            meanB: float = (float)(blueSum / (double)sumCount)
+            meanLuma: float = meanR * 0.2126f + meanG * 0.7152f + meanB * 0.0722f
+            if meanLuma > 0.000001f then
+                self.suggestedRedBalance = AstroClamp(meanLuma / max(0.000001f, meanR), 0.35f, 3.5f)
+                self.suggestedGreenBalance = AstroClamp(meanLuma / max(0.000001f, meanG), 0.35f, 3.5f)
+                self.suggestedBlueBalance = AstroClamp(meanLuma / max(0.000001f, meanB), 0.35f, 3.5f)
+                self.backgroundRed = meanR
+                self.backgroundGreen = meanG
+                self.backgroundBlue = meanB
+                self.backgroundValid = 1
+            end
+        end
+    end
+
+    sub EstimateBackgroundGrid()
+        self.backgroundGridValid = 0
+        image: FitsImage* = self.image
+        if image = NULL Or !image->loaded then return
+        metadata: FitsMetadata* = &image->meta
+        samples: float* = image->samples
+        planeSize: int = metadata->width * metadata->height
+        bayerCode: int = AstroBayerPatternCode(metadata->bayerPattern)
+        rawGrid: float[192]
+        neighborhood: float[25]
+        memset(rawGrid, 0, 192 * sizeof(float))
+        gridY: int = 0
+        gridX: int = 0
+        while gridY < 8
+            startY: int = gridY * metadata->height / 8
+            endY: int = max(startY + 1, (gridY + 1) * metadata->height / 8)
+            gridX = 0
+            while gridX < 8
+                startX: int = gridX * metadata->width / 8
+                endX: int = max(startX + 1, (gridX + 1) * metadata->width / 8)
+                stepSize: int = max(1, min(endX - startX, endY - startY) / 24)
+                count: int = 0
+                sampleY: int = startY
+                while sampleY < endY
+                    sampleX: int = startX
+                    while sampleX < endX
+                        count += 1
+                        sampleX += stepSize
+                    end
+                    sampleY += stepSize
+                end
+                cellSamples: float* = (float*)malloc(count * 3 * sizeof(float))
+                if cellSamples = NULL then return
+                sampleIndex: int = 0
+                sampleY = startY
+                while sampleY < endY
+                    sampleX: int = startX
+                    while sampleX < endX
+                        sourceIndex: int = sampleY * metadata->width + sampleX
+                        red: float = samples[sourceIndex]
+                        green: float = red
+                        blue: float = red
+                        if metadata->channels >= 3 then
+                            green = samples[planeSize + sourceIndex]
+                            blue = samples[planeSize * 2 + sourceIndex]
+                        elif bayerCode <> ASTRO_BAYER_NONE then
+                            AstroDebayerPixel(samples, metadata->width, metadata->height, bayerCode, sampleX, sampleY, &red, &green, &blue)
+                        end
+                        cellSamples[sampleIndex] = red
+                        cellSamples[count + sampleIndex] = green
+                        cellSamples[count * 2 + sampleIndex] = blue
+                        sampleIndex += 1
+                        sampleX += stepSize
+                    end
+                    sampleY += stepSize
+                end
+                channel: int = 0
+                while channel < 3
+                    channelSamples: float* = cellSamples + channel * count
+                    qsort(channelSamples, count, sizeof(float), (void*)AstroCompareFloat)
+                    quantileIndex: int = max(0, (count - 1) / 4)
+                    gridIndex: int = channel * 64 + gridY * 8 + gridX
+                    rawGrid[gridIndex] = channelSamples[quantileIndex]
+                    channel += 1
+                end
+                free(cellSamples)
+                gridX += 1
+            end
+            gridY += 1
+        end
+
+        # A broad spatial median preserves smooth gradients while rejecting
+        # cells raised by stars, galaxies, and extended nebulosity.
+        channel: int = 0
+        while channel < 3
+            gridY = 0
+            while gridY < 8
+                gridX = 0
+                while gridX < 8
+                    neighborhoodCount: int = 0
+                    neighborY: int = max(0, gridY - 2)
+                    while neighborY <= min(7, gridY + 2)
+                        neighborX: int = max(0, gridX - 2)
+                        while neighborX <= min(7, gridX + 2)
+                            neighborhood[neighborhoodCount] = rawGrid[channel * 64 + neighborY * 8 + neighborX]
+                            neighborhoodCount += 1
+                            neighborX += 1
+                        end
+                        neighborY += 1
+                    end
+                    qsort(&neighborhood[0], neighborhoodCount, sizeof(float), (void*)AstroCompareFloat)
+                    self.backgroundGrid[channel * 64 + gridY * 8 + gridX] = neighborhood[(neighborhoodCount - 1) / 2]
+                    gridX += 1
+                end
+                gridY += 1
+            end
+            channel += 1
+        end
+        channel = 0
+        while channel < 3
+            planeOffset: int = channel * 64
+            self.backgroundChannelFloor[channel] = self.backgroundGrid[planeOffset]
+            gridIndex: int = 1
+            while gridIndex < 64
+                self.backgroundChannelFloor[channel] = min(self.backgroundChannelFloor[channel], self.backgroundGrid[planeOffset + gridIndex])
+                gridIndex += 1
+            end
+            channel += 1
+        end
+        self.backgroundFloor = min(self.backgroundChannelFloor[0], min(self.backgroundChannelFloor[1], self.backgroundChannelFloor[2]))
+        self.backgroundGridValid = 1
+    end
+
+    function BackgroundAt(channel: int, x: int, y: int) -> float
+        if !self.backgroundGridValid Or self.image = NULL then return self.backgroundFloor
+        image: FitsImage* = self.image
+        metadata: FitsMetadata* = &image->meta
+        gridX: float = metadata->width > 1 ? (float)x * 7.0f / (float)(metadata->width - 1) : 0.0f
+        gridY: float = metadata->height > 1 ? (float)y * 7.0f / (float)(metadata->height - 1) : 0.0f
+        x0: int = min(7, max(0, (int)gridX))
+        y0: int = min(7, max(0, (int)gridY))
+        x1: int = min(7, x0 + 1)
+        y1: int = min(7, y0 + 1)
+        fractionX: float = gridX - (float)x0
+        fractionY: float = gridY - (float)y0
+        planeOffset: int = min(2, max(0, channel)) * 64
+        top: float = self.backgroundGrid[planeOffset + y0 * 8 + x0] + (self.backgroundGrid[planeOffset + y0 * 8 + x1] - self.backgroundGrid[planeOffset + y0 * 8 + x0]) * fractionX
+        bottom: float = self.backgroundGrid[planeOffset + y1 * 8 + x0] + (self.backgroundGrid[planeOffset + y1 * 8 + x1] - self.backgroundGrid[planeOffset + y1 * 8 + x0]) * fractionX
+        return top + (bottom - top) * fractionY
+    end
+
+    sub Attach(source: FitsImage*)
+        self.image = source
+        self.Analyze()
+        self.EstimateBackgroundGrid()
+    end
+
+    function Build(targetWidth: int, targetHeight: int, p: AstroRenderParams*) -> int
+        if p = NULL then return 0
+        blackPoint: float = p->blackPoint
+        whitePoint: float = p->whitePoint
+        gammaValue: float = p->gammaValue
+        stretchValue: float = p->stretchValue
+        saturation: float = p->saturation
+        redBalance: float = p->redBalance
+        greenBalance: float = p->greenBalance
+        blueBalance: float = p->blueBalance
+        flipVertical: int = p->flipVertical
+        flipHorizontal: int = p->flipHorizontal
+        neutralizeBackground: int = p->neutralizeBackground
+        masterCurve: float* = NULL
+        redCurve: float* = NULL
+        greenCurve: float* = NULL
+        blueCurve: float* = NULL
+        extractBackground: float = p->extractBackground
+        stretchMode: int = p->stretchMode
+        denoiseStrength: float = p->denoiseStrength
+        rotationQuarterTurns: int = p->rotationQuarterTurns
+        detailStrength: float = p->detailStrength
+        trailStrength: float = p->trailStrength
+        cropLeft: float = p->cropLeft
+        cropTop: float = p->cropTop
+        cropRight: float = p->cropRight
+        cropBottom: float = p->cropBottom
+        starProtection: float = p->starProtection
+        starReduction: float = p->starReduction
+        warmth: float = p->warmth
+        whiteBalance: float = p->whiteBalance
+        highlights: float = p->highlights
+        sharpenStrength: float = p->sharpenStrength
+        shadows: float = p->shadows
+        contrast: float = p->contrast
+        image: FitsImage* = self.image
+        if image = NULL then return 0
+        if image->loaded = 0 then return 0
+        metadata: FitsMetadata* = &image->meta
+        samples: float* = image->samples
+        if targetWidth <= 0 Or targetHeight <= 0 then return 0
+        self.ClearPixels()
+        self.pixels = (unsigned char*)malloc(targetWidth * targetHeight * 4)
+        if self.pixels = NULL then return 0
+        self.outputWidth = targetWidth
+        self.outputHeight = targetHeight
+        if gammaValue < 0.05f then gammaValue = 0.05f
+        if stretchValue < 0.01f then stretchValue = 0.01f
+
+        dataRange: float = metadata->dataMax - metadata->dataMin
+        if dataRange <= 0.000001f then dataRange = 1.0f
+        blackPoint = AstroClamp(blackPoint, 0.0f, 1.0f)
+        whitePoint = AstroClamp(whitePoint, 0.0f, 1.0f)
+        minimumToneSpan: float = max(0.0002f, 2.0f / dataRange)
+        if whitePoint < blackPoint + minimumToneSpan then
+            whitePoint = blackPoint + minimumToneSpan
+            if whitePoint > 1.0f then
+                whitePoint = 1.0f
+                blackPoint = max(0.0f, whitePoint - minimumToneSpan)
+            end
+        end
+        lowValue: float = metadata->dataMin + blackPoint * dataRange
+        highValue: float = metadata->dataMin + whitePoint * dataRange
+        toneRange: float = highValue - lowValue
+        if toneRange <= 0.000001f then toneRange = 1.0f
+        planeSize: int = metadata->width * metadata->height
+        bayerCode: int = AstroBayerPatternCode(metadata->bayerPattern)
+        redOffset: float = 0.0f
+        greenOffset: float = 0.0f
+        blueOffset: float = 0.0f
+        neutralRedGain: float = 1.0f
+        neutralGreenGain: float = 1.0f
+        neutralBlueGain: float = 1.0f
+        # Always neutralise measured background when available (prevents OSC colour casts)
+        if self.backgroundValid then
+            backgroundTarget: float = self.backgroundRed * 0.2126f + self.backgroundGreen * 0.7152f + self.backgroundBlue * 0.0722f
+            if backgroundTarget > 0.000001f then
+                neutralRedGain = AstroClamp(backgroundTarget / max(0.000001f, self.backgroundRed), 0.4f, 3.0f)
+                neutralGreenGain = AstroClamp(backgroundTarget / max(0.000001f, self.backgroundGreen), 0.4f, 3.0f)
+                neutralBlueGain = AstroClamp(backgroundTarget / max(0.000001f, self.backgroundBlue), 0.4f, 3.0f)
+            end
+        end
+
+        if redBalance < 0.0f then redBalance = 0.0f
+        if greenBalance < 0.0f then greenBalance = 0.0f
+        if blueBalance < 0.0f then blueBalance = 0.0f
+        warmth = AstroClamp(warmth, -1.0f, 1.0f)
+        whiteBalance = AstroClamp(whiteBalance, -1.0f, 1.0f)
+        highlights = AstroClamp(highlights, 0.0f, 1.0f)
+        sharpenStrength = AstroClamp(sharpenStrength, 0.0f, 1.0f)
+        shadows = AstroClamp(shadows, 0.0f, 1.0f)
+        contrast = AstroClamp(contrast, 0.0f, 2.0f)
+        warmthRed: float = 1.0f + warmth * 0.22f
+        warmthBlue: float = 1.0f - warmth * 0.22f
+        tintGreen: float = 1.0f + whiteBalance * 0.18f
+        tintRedBlue: float = 1.0f - whiteBalance * 0.09f
+        rotationQuarterTurns = ((rotationQuarterTurns % 4) + 4) % 4
+        cropLeft = AstroClamp(cropLeft, 0.0f, 0.98f)
+        cropTop = AstroClamp(cropTop, 0.0f, 0.98f)
+        cropRight = AstroClamp(cropRight, cropLeft + 0.01f, 1.0f)
+        cropBottom = AstroClamp(cropBottom, cropTop + 0.01f, 1.0f)
+        orientedWidth: int = metadata->width
+        orientedHeight: int = metadata->height
+        if rotationQuarterTurns = 1 Or rotationQuarterTurns = 3 then
+            orientedWidth = metadata->height
+            orientedHeight = metadata->width
+        end
+
+        y: int = 0
+        while y < targetHeight
+            x: int = 0
+            while x < targetWidth
+                cropU: float = cropLeft + ((float)x + 0.5f) / (float)targetWidth * (cropRight - cropLeft)
+                cropV: float = cropTop + ((float)y + 0.5f) / (float)targetHeight * (cropBottom - cropTop)
+                sampleX: int = min(orientedWidth - 1, max(0, (int)(cropU * (float)orientedWidth)))
+                sampleY: int = min(orientedHeight - 1, max(0, (int)(cropV * (float)orientedHeight)))
+                if flipHorizontal then sampleX = orientedWidth - 1 - sampleX
+                if flipVertical then sampleY = orientedHeight - 1 - sampleY
+                sourceX: int = 0
+                sourceY: int = 0
+                if rotationQuarterTurns = 1 then
+                    sourceX = sampleY * metadata->width / orientedHeight
+                    sourceY = metadata->height - 1 - sampleX * metadata->height / orientedWidth
+                elif rotationQuarterTurns = 2 then
+                    sourceX = metadata->width - 1 - sampleX * metadata->width / orientedWidth
+                    sourceY = metadata->height - 1 - sampleY * metadata->height / orientedHeight
+                elif rotationQuarterTurns = 3 then
+                    sourceX = metadata->width - 1 - sampleY * metadata->width / orientedHeight
+                    sourceY = sampleX * metadata->height / orientedWidth
+                else
+                    sourceX = sampleX * metadata->width / orientedWidth
+                    sourceY = sampleY * metadata->height / orientedHeight
+                end
+                sourceIndex: int = sourceY * metadata->width + sourceX
+                r: float = samples[sourceIndex]
+                g: float = r
+                b: float = r
+                if metadata->channels >= 3 then
+                    g = samples[planeSize + sourceIndex]
+                    b = samples[planeSize * 2 + sourceIndex]
+                elif bayerCode <> ASTRO_BAYER_NONE then
+                    AstroDebayerPixel(samples, metadata->width, metadata->height, bayerCode, sourceX, sourceY, &r, &g, &b)
+                end
+                r -= redOffset
+                g -= greenOffset
+                b -= blueOffset
+                r *= neutralRedGain
+                g *= neutralGreenGain
+                b *= neutralBlueGain
+                if extractBackground > 0.0f And self.backgroundGridValid then
+                    r -= max(0.0f, self.BackgroundAt(0, sourceX, sourceY) - self.backgroundChannelFloor[0]) * extractBackground
+                    g -= max(0.0f, self.BackgroundAt(1, sourceX, sourceY) - self.backgroundChannelFloor[1]) * extractBackground
+                    b -= max(0.0f, self.BackgroundAt(2, sourceX, sourceY) - self.backgroundChannelFloor[2]) * extractBackground
+                end
+                # Per-channel tone + stretch (colour richness) with soft highlight knee
+                r = AstroClamp((r - lowValue) / toneRange, 0.0f, 1.0f)
+                g = AstroClamp((g - lowValue) / toneRange, 0.0f, 1.0f)
+                b = AstroClamp((b - lowValue) / toneRange, 0.0f, 1.0f)
+                r = AstroApplyStretch(r, stretchValue, stretchMode)
+                g = AstroApplyStretch(g, stretchValue, stretchMode)
+                b = AstroApplyStretch(b, stretchValue, stretchMode)
+                inverseGamma: float = 1.0f / gammaValue
+                r = powf(r, inverseGamma)
+                g = powf(g, inverseGamma)
+                b = powf(b, inverseGamma)
+                r = AstroApplyMasterCurve(r, masterCurve)
+                g = AstroApplyMasterCurve(g, masterCurve)
+                b = AstroApplyMasterCurve(b, masterCurve)
+                # Soft knee on each channel - retain colour in bright cores
+                if r > 0.7f then
+                    rk: float = r - 0.7f
+                    r = 0.7f + rk / (1.0f + rk * 4.0f)
+                end
+                if g > 0.7f then
+                    gk: float = g - 0.7f
+                    g = 0.7f + gk / (1.0f + gk * 4.0f)
+                end
+                if b > 0.7f then
+                    bk: float = b - 0.7f
+                    b = 0.7f + bk / (1.0f + bk * 4.0f)
+                end
+                r = AstroApplyMasterCurve(AstroClamp(r, 0.0f, 1.0f), redCurve) * redBalance
+                g = AstroApplyMasterCurve(AstroClamp(g, 0.0f, 1.0f), greenCurve) * greenBalance
+                b = AstroApplyMasterCurve(AstroClamp(b, 0.0f, 1.0f), blueCurve) * blueBalance
+                r = 0.5f + (r - 0.5f) * contrast
+                g = 0.5f + (g - 0.5f) * contrast
+                b = 0.5f + (b - 0.5f) * contrast
+                r *= tintRedBlue
+                g *= tintGreen
+                b *= tintRedBlue
+                r *= warmthRed
+                b *= warmthBlue
+                luminance: float = r * 0.2126f + g * 0.7152f + b * 0.0722f
+                r = luminance + (r - luminance) * saturation
+                g = luminance + (g - luminance) * saturation
+                b = luminance + (b - luminance) * saturation
+                if shadows > 0.0f And luminance < 0.36f then
+                    shadowAmount: float = AstroClamp((0.36f - luminance) / 0.36f, 0.0f, 1.0f)
+                    shadowValue: float = luminance + (0.36f - luminance) * shadows * (0.45f + shadowAmount * 0.25f)
+                    shadowScale: float = shadowValue / max(0.0001f, luminance)
+                    r *= shadowScale
+                    g *= shadowScale
+                    b *= shadowScale
+                end
+                if highlights > 0.0f And luminance > 0.68f then
+                    highlightAmount: float = AstroClamp((luminance - 0.68f) / 0.32f, 0.0f, 1.0f)
+                    highlightValue: float = 0.68f + (luminance - 0.68f) / (1.0f + highlights * 2.5f) * (1.0f - highlightAmount * 0.35f)
+                    highlightScale: float = highlightValue / max(0.0001f, luminance)
+                    r *= highlightScale
+                    g *= highlightScale
+                    b *= highlightScale
+                end
+                destination: int = (y * targetWidth + x) * 4
+                self.pixels[destination + 0] = (unsigned char)(AstroClamp(b, 0.0f, 1.0f) * 255.0f)
+                self.pixels[destination + 1] = (unsigned char)(AstroClamp(g, 0.0f, 1.0f) * 255.0f)
+                self.pixels[destination + 2] = (unsigned char)(AstroClamp(r, 0.0f, 1.0f) * 255.0f)
+                self.pixels[destination + 3] = 255
+                x += 1
+            end
+            y += 1
+        end
+        starSource: unsigned char* = NULL
+        starMask: unsigned char* = NULL
+        if starProtection > 0.0f Or starReduction > 0.0f then
+            starSource = (unsigned char*)malloc(targetWidth * targetHeight * 4)
+            starMask = (unsigned char*)malloc(targetWidth * targetHeight)
+            if starSource <> NULL And starMask <> NULL then
+                memcpy(starSource, self.pixels, targetWidth * targetHeight * 4)
+                AstroBuildStarMask(starSource, targetWidth, targetHeight, starMask)
+            else
+                if starSource <> NULL then free(starSource)
+                if starMask <> NULL then free(starMask)
+                starSource = NULL
+                starMask = NULL
+            end
+        end
+        AstroApplyMultiscaleDenoise(self.pixels, targetWidth, targetHeight, denoiseStrength)
+        AstroApplyDetail(self.pixels, targetWidth, targetHeight, detailStrength)
+        AstroApplySharpen(self.pixels, targetWidth, targetHeight, sharpenStrength)
+        AstroSuppressTrails(self.pixels, targetWidth, targetHeight, trailStrength)
+        if starMask <> NULL then
+            AstroRestoreProtectedStars(self.pixels, starSource, starMask, targetWidth, targetHeight, starProtection)
+            AstroReduceStars(self.pixels, starMask, targetWidth, targetHeight, starReduction * (1.0f - AstroClamp(starProtection, 0.0f, 1.0f)))
+            free(starSource)
+            free(starMask)
+        end
+        self.UpdateRenderedHistogram()
+        self.EstimateStars()
+        return 1
+    end
+
+    function BuildPreview(maximumDimension: int, p: AstroRenderParams*) -> int
+        if p = NULL then return 0
+        image: FitsImage* = self.image
+        if image = NULL then return 0
+        if image->loaded = 0 then return 0
+        metadata: FitsMetadata* = &image->meta
+        targetWidth: int = metadata->width
+        targetHeight: int = metadata->height
+        rot: int = ((p->rotationQuarterTurns % 4) + 4) % 4
+        if rot = 1 Or rot = 3 then
+            targetWidth = metadata->height
+            targetHeight = metadata->width
+        end
+        targetWidth = max(1, (int)((float)targetWidth * (p->cropRight - p->cropLeft) + 0.5f))
+        targetHeight = max(1, (int)((float)targetHeight * (p->cropBottom - p->cropTop) + 0.5f))
+        largest: int = max(targetWidth, targetHeight)
+        if largest > maximumDimension then
+            scale: float = (float)maximumDimension / (float)largest
+            targetWidth = max(1, (int)((float)targetWidth * scale))
+            targetHeight = max(1, (int)((float)targetHeight * scale))
+        end
+        p->rotationQuarterTurns = rot
+        return self.Build(targetWidth, targetHeight, p)
+    end
+
+    function SuggestRenderedBalance(maximumDimension: int, blackPoint: float, whitePoint: float, gammaValue: float, stretchValue: float) -> int
+        image: FitsImage* = self.image
+        if image = NULL Or !image->loaded then return 0
+        metadata: FitsMetadata* = &image->meta
+        samples: float* = image->samples
+        pixelCount: int = metadata->width * metadata->height
+        planeSize: int = pixelCount
+        bayerCode: int = AstroBayerPatternCode(metadata->bayerPattern)
+        dataRange: float = metadata->dataMax - metadata->dataMin
+        if dataRange <= 0.000001f then return 0
+        sampleStep: int = max(1, max(metadata->width, metadata->height) / max(1, maximumDimension))
+        brightnessHistogram: int[256]
+        memset(brightnessHistogram, 0, 256 * sizeof(int))
+        sampleCount: int = 0
+        index: int = 0
+        while index < pixelCount
+            red: float = samples[index]
+            green: float = red
+            blue: float = red
+            if metadata->channels >= 3 then
+                green = samples[planeSize + index]
+                blue = samples[planeSize * 2 + index]
+            elif bayerCode <> ASTRO_BAYER_NONE then
+                x: int = index % metadata->width
+                y: int = index / metadata->width
+                AstroDebayerPixel(samples, metadata->width, metadata->height, bayerCode, x, y, &red, &green, &blue)
+            end
+            luminance: float = red * 0.2126f + green * 0.7152f + blue * 0.0722f
+            brightness: int = (int)(((luminance - metadata->dataMin) / dataRange) * 255.0f)
+            brightness = max(0, min(255, brightness))
+            brightnessHistogram[brightness] += 1
+            sampleCount += 1
+            index += sampleStep
+        end
+        if sampleCount <= 0 then return 0
+
+        backgroundTarget: int = max(1, (sampleCount * 60) / 100)
+        cumulative: int = 0
+        backgroundCeiling: int = 0
+        while backgroundCeiling < 255 And cumulative < backgroundTarget
+            cumulative += brightnessHistogram[backgroundCeiling]
+            backgroundCeiling += 1
+        end
+
+        redSum: double = 0.0
+        greenSum: double = 0.0
+        blueSum: double = 0.0
+        backgroundCount: int = 0
+        index = 0
+        while index < pixelCount
+            red: float = samples[index]
+            green: float = red
+            blue: float = red
+            if metadata->channels >= 3 then
+                green = samples[planeSize + index]
+                blue = samples[planeSize * 2 + index]
+            elif bayerCode <> ASTRO_BAYER_NONE then
+                x: int = index % metadata->width
+                y: int = index / metadata->width
+                AstroDebayerPixel(samples, metadata->width, metadata->height, bayerCode, x, y, &red, &green, &blue)
+            end
+            luminance: float = red * 0.2126f + green * 0.7152f + blue * 0.0722f
+            brightness: int = (int)(((luminance - metadata->dataMin) / dataRange) * 255.0f)
+            brightness = max(0, min(255, brightness))
+            if brightness <= backgroundCeiling then
+                redSum += (double)red
+                greenSum += (double)green
+                blueSum += (double)blue
+                backgroundCount += 1
+            end
+            index += sampleStep
+        end
+        if backgroundCount <= 0 Or redSum <= 0.0 Or greenSum <= 0.0 Or blueSum <= 0.0 then return 0
+        self.backgroundRed = (float)(redSum / (double)backgroundCount)
+        self.backgroundGreen = (float)(greenSum / (double)backgroundCount)
+        self.backgroundBlue = (float)(blueSum / (double)backgroundCount)
+        self.backgroundValid = 1
+        # Convert measured background RGB into channel gains that neutralise the sky.
+        skyLuma: float = self.backgroundRed * 0.2126f + self.backgroundGreen * 0.7152f + self.backgroundBlue * 0.0722f
+        if skyLuma > 0.000001f then
+            self.suggestedRedBalance = AstroClamp(skyLuma / max(0.000001f, self.backgroundRed), 0.4f, 3.0f)
+            self.suggestedGreenBalance = AstroClamp(skyLuma / max(0.000001f, self.backgroundGreen), 0.4f, 3.0f)
+            self.suggestedBlueBalance = AstroClamp(skyLuma / max(0.000001f, self.backgroundBlue), 0.4f, 3.0f)
+        else
+            self.suggestedRedBalance = 1.0f
+            self.suggestedGreenBalance = 1.0f
+            self.suggestedBlueBalance = 1.0f
+        end
+        return 1
+    end
+
+    sub EstimateStars()
+        self.starEstimate = 0
+        if self.pixels = NULL Or self.outputWidth < 5 Or self.outputHeight < 5 then return
+        y: int = 2
+        while y < self.outputHeight - 2
+            x: int = 2
+            while x < self.outputWidth - 2
+                index: int = (y * self.outputWidth + x) * 4
+                center: int = ((int)self.pixels[index] + (int)self.pixels[index + 1] + (int)self.pixels[index + 2]) / 3
+                if center > 185 then
+                    leftIndex: int = (y * self.outputWidth + x - 2) * 4
+                    rightIndex: int = (y * self.outputWidth + x + 2) * 4
+                    upIndex: int = ((y - 2) * self.outputWidth + x) * 4
+                    downIndex: int = ((y + 2) * self.outputWidth + x) * 4
+                    leftValue: int = ((int)self.pixels[leftIndex] + (int)self.pixels[leftIndex + 1] + (int)self.pixels[leftIndex + 2]) / 3
+                    rightValue: int = ((int)self.pixels[rightIndex] + (int)self.pixels[rightIndex + 1] + (int)self.pixels[rightIndex + 2]) / 3
+                    upValue: int = ((int)self.pixels[upIndex] + (int)self.pixels[upIndex + 1] + (int)self.pixels[upIndex + 2]) / 3
+                    downValue: int = ((int)self.pixels[downIndex] + (int)self.pixels[downIndex + 1] + (int)self.pixels[downIndex + 2]) / 3
+                    if center > leftValue + 8 And center > rightValue + 8 And center > upValue + 8 And center > downValue + 8 then self.starEstimate += 1
+                end
+                x += 3
+            end
+            y += 3
+        end
+    end
+end

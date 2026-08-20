@@ -1,0 +1,231 @@
+!define ASTRO_MAX_REGISTRATION_STARS 128
+!define ASTRO_MIN_REGISTRATION_SCORE 0.06f
+!define ASTRO_RIGID_MATCH_STARS 32
+!define ASTRO_RIGID_MATCH_RADIUS 3.0
+!define ASTRO_MAX_ROTATION_RADIANS 0.35
+
+struct AstroStar
+    x: float
+    y: float
+    brightness: float
+end
+
+struct AstroRegistrationResult
+    shiftX: int
+    shiftY: int
+    translateX: float
+    translateY: float
+    rotation: float
+    cosine: float
+    sine: float
+    matches: int
+    referenceStars: int
+    movingStars: int
+    score: float
+end
+
+function AstroCompatibleLight(reference: FitsMetadata*, candidate: FitsMetadata*) -> int
+    if reference = NULL Or candidate = NULL then return 0
+    if reference->width <> candidate->width Or reference->height <> candidate->height Or reference->channels <> candidate->channels then return 0
+    exposureDifference: double = reference->exposure - candidate->exposure
+    if exposureDifference < 0.0 then exposureDifference = 0.0 - exposureDifference
+    if exposureDifference > 0.001 then return 0
+    if reference->gain <> candidate->gain then return 0
+    if strcmp(&reference->filterName[0], &candidate->filterName[0]) <> 0 then return 0
+    if strcmp(&reference->bayerPattern[0], &candidate->bayerPattern[0]) <> 0 then return 0
+    return 1
+end
+
+function AstroRegistrationIsReliable(result: AstroRegistrationResult*) -> int
+    if result = NULL then return 0
+    return result->matches >= 3 And result->score >= ASTRO_MIN_REGISTRATION_SCORE
+end
+
+function AstroLuminanceAt(image: FitsImage*, calibration: AstroCalibrationSet*, x: int, y: int) -> float
+    planeSize: int = image.meta.width * image.meta.height
+    base: int = y * image.meta.width + x
+    if image.meta.channels >= 3 then
+        r: float = calibration.CorrectedSample(image, base, 0)
+        g: float = calibration.CorrectedSample(image, planeSize + base, 1)
+        b: float = calibration.CorrectedSample(image, planeSize * 2 + base, 2)
+        return r * 0.2126f + g * 0.7152f + b * 0.0722f
+    end
+    return calibration.CorrectedSample(image, base, 0)
+end
+
+class AstroStarCatalog
+    stars: AstroStar[128]
+    count: int
+    threshold: float
+
+    sub __init__()
+        self.count = 0
+        self.threshold = 0.0f
+        memset(self.stars, 0, 128 * sizeof(AstroStar))
+    end
+
+    sub InsertBrightest(x: float, y: float, brightness: float)
+        if self.count < ASTRO_MAX_REGISTRATION_STARS then
+            self.stars[self.count].x = x
+            self.stars[self.count].y = y
+            self.stars[self.count].brightness = brightness
+            self.count += 1
+            return
+        end
+        weakest: int = 0
+        i: int = 1
+        while i < self.count
+            if self.stars[i].brightness < self.stars[weakest].brightness then weakest = i
+            i += 1
+        end
+        if brightness > self.stars[weakest].brightness then
+            self.stars[weakest].x = x
+            self.stars[weakest].y = y
+            self.stars[weakest].brightness = brightness
+        end
+    end
+
+    sub Build(image: FitsImage*, calibration: AstroCalibrationSet*)
+        self.count = 0
+        if image = NULL Or calibration = NULL Or image.loaded = 0 then return
+        self.threshold = (float)(image.meta.dataMean + image.meta.dataStdDev * 3.5)
+        width: int = image.meta.width
+        height: int = image.meta.height
+        y: int = 3
+        while y < height - 3
+            x: int = 3
+            while x < width - 3
+                center: float = AstroLuminanceAt(image, calibration, x, y)
+                if center > self.threshold then
+                    isPeak: int = 1
+                    oy: int = -2
+                    while oy <= 2 And isPeak
+                        ox: int = -2
+                        while ox <= 2
+                            if (ox <> 0 Or oy <> 0) And AstroLuminanceAt(image, calibration, x + ox, y + oy) >= center then
+                                isPeak = 0
+                                break
+                            end
+                            ox += 1
+                        end
+                        oy += 1
+                    end
+                    if isPeak then
+                        weightedX: double = 0.0
+                        weightedY: double = 0.0
+                        weightSum: double = 0.0
+                        cy: int = -2
+                        while cy <= 2
+                            cx: int = -2
+                            while cx <= 2
+                                weight: float = AstroLuminanceAt(image, calibration, x + cx, y + cy) - self.threshold
+                                if weight > 0.0f then
+                                    weightedX += (double)(x + cx) * (double)weight
+                                    weightedY += (double)(y + cy) * (double)weight
+                                    weightSum += (double)weight
+                                end
+                                cx += 1
+                            end
+                            cy += 1
+                        end
+                        starX: float = (float)x
+                        starY: float = (float)y
+                        if weightSum > 0.0 then
+                            starX = (float)(weightedX / weightSum)
+                            starY = (float)(weightedY / weightSum)
+                        end
+                        self.InsertBrightest(starX, starY, center - self.threshold)
+                    end
+                end
+                x += 1
+            end
+            y += 1
+        end
+    end
+end
+
+function AstroEstimateTranslation(reference: AstroStarCatalog*, moving: AstroStarCatalog*, maximumShift: int, result: AstroRegistrationResult*) -> int
+    memset(result, 0, sizeof(AstroRegistrationResult))
+    result->cosine = 1.0f
+    result->referenceStars = reference.count
+    result->movingStars = moving.count
+    if reference.count < 3 Or moving.count < 3 then return 0
+    referenceLimit: int = min(reference.count, ASTRO_RIGID_MATCH_STARS)
+    movingLimit: int = min(moving.count, ASTRO_RIGID_MATCH_STARS)
+    matchRadiusSquared: double = ASTRO_RIGID_MATCH_RADIUS * ASTRO_RIGID_MATCH_RADIUS
+    bestMatches: int = 0
+    bestResidual: double = 1000000000.0
+    ra: int = 0
+    while ra < referenceLimit - 1
+        rb: int = ra + 1
+        while rb < referenceLimit
+            referenceDX: double = (double)reference.stars[rb].x - (double)reference.stars[ra].x
+            referenceDY: double = (double)reference.stars[rb].y - (double)reference.stars[ra].y
+            referenceLengthSquared: double = referenceDX * referenceDX + referenceDY * referenceDY
+            if referenceLengthSquared >= 2500.0 then
+                ma: int = 0
+                while ma < movingLimit - 1
+                    mb: int = ma + 1
+                    while mb < movingLimit
+                        movingDX: double = (double)moving.stars[mb].x - (double)moving.stars[ma].x
+                        movingDY: double = (double)moving.stars[mb].y - (double)moving.stars[ma].y
+                        movingLengthSquared: double = movingDX * movingDX + movingDY * movingDY
+                        lengthDifference: double = referenceLengthSquared - movingLengthSquared
+                        if lengthDifference < 0.0 then lengthDifference = -lengthDifference
+                        if lengthDifference <= referenceLengthSquared * 0.01 then
+                            denominator: double = sqrt(referenceLengthSquared * movingLengthSquared)
+                            candidateCosine: double = (movingDX * referenceDX + movingDY * referenceDY) / denominator
+                            candidateSine: double = (movingDX * referenceDY - movingDY * referenceDX) / denominator
+                            candidateRotation: double = atan2(candidateSine, candidateCosine)
+                            if candidateRotation >= -ASTRO_MAX_ROTATION_RADIANS And candidateRotation <= ASTRO_MAX_ROTATION_RADIANS then
+                                candidateX: double = (double)reference.stars[ra].x - (candidateCosine * (double)moving.stars[ma].x - candidateSine * (double)moving.stars[ma].y)
+                                candidateY: double = (double)reference.stars[ra].y - (candidateSine * (double)moving.stars[ma].x + candidateCosine * (double)moving.stars[ma].y)
+                                if candidateX >= (double)(-maximumShift * 4) And candidateX <= (double)(maximumShift * 4) And candidateY >= (double)(-maximumShift * 4) And candidateY <= (double)(maximumShift * 4) then
+                                    candidateMatches: int = 0
+                                    candidateResidual: double = 0.0
+                                    movingIndex: int = 0
+                                    while movingIndex < moving.count
+                                        alignedX: double = candidateCosine * (double)moving.stars[movingIndex].x - candidateSine * (double)moving.stars[movingIndex].y + candidateX
+                                        alignedY: double = candidateSine * (double)moving.stars[movingIndex].x + candidateCosine * (double)moving.stars[movingIndex].y + candidateY
+                                        nearestSquared: double = matchRadiusSquared + 1.0
+                                        referenceIndex: int = 0
+                                        while referenceIndex < reference.count
+                                            residualX: double = (double)reference.stars[referenceIndex].x - alignedX
+                                            residualY: double = (double)reference.stars[referenceIndex].y - alignedY
+                                            squared: double = residualX * residualX + residualY * residualY
+                                            if squared < nearestSquared then nearestSquared = squared
+                                            referenceIndex += 1
+                                        end
+                                        if nearestSquared <= matchRadiusSquared then
+                                            candidateMatches += 1
+                                            candidateResidual += nearestSquared
+                                        end
+                                        movingIndex += 1
+                                    end
+                                    if candidateMatches > bestMatches Or (candidateMatches = bestMatches And candidateResidual < bestResidual) then
+                                        bestMatches = candidateMatches
+                                        bestResidual = candidateResidual
+                                        result->translateX = (float)candidateX
+                                        result->translateY = (float)candidateY
+                                        result->rotation = (float)candidateRotation
+                                        result->cosine = (float)candidateCosine
+                                        result->sine = (float)candidateSine
+                                    end
+                                end
+                            end
+                        end
+                        mb += 1
+                    end
+                    ma += 1
+                end
+            end
+            rb += 1
+        end
+        ra += 1
+    end
+    result->shiftX = result->translateX >= 0.0f ? (int)(result->translateX + 0.5f) : (int)(result->translateX - 0.5f)
+    result->shiftY = result->translateY >= 0.0f ? (int)(result->translateY + 0.5f) : (int)(result->translateY - 0.5f)
+    result->matches = bestMatches
+    result->score = (float)bestMatches / (float)min(reference.count, moving.count)
+    return bestMatches >= 3
+end

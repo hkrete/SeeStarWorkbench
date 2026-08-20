@@ -1,0 +1,1135 @@
+from "../../../include/DirtyLittleUI.dbas" import *
+
+!define ASTRO_EDITOR_CHANGED_BLACK_WHITE 1
+!define ASTRO_EDITOR_CHANGED_GAMMA 2
+!define ASTRO_EDITOR_CHANGED_STRETCH 3
+!define ASTRO_EDITOR_CHANGED_SATURATION 4
+!define ASTRO_OPTIONS_CHANGED_CONTRAST 44
+!define ASTRO_EDITOR_CHANGED_RED 5
+!define ASTRO_EDITOR_CHANGED_GREEN 6
+!define ASTRO_EDITOR_CHANGED_BLUE 7
+!define ASTRO_EDITOR_CHANGED_SIGMA 8
+!define ASTRO_OPTIONS_CHANGED_ROTATION 9
+!define ASTRO_OPTIONS_CHANGED_FLIP_HORIZONTAL 10
+!define ASTRO_OPTIONS_CHANGED_FLIP_VERTICAL 11
+!define ASTRO_OPTIONS_CHANGED_HISTOGRAM 12
+!define ASTRO_OPTIONS_CHANGED_NEUTRAL_BACKGROUND 13
+!define ASTRO_OPTIONS_CHANGED_LIGHT_POLLUTION 14
+!define ASTRO_OPTIONS_CHANGED_HYPERBOLIC 15
+!define ASTRO_OPTIONS_CHANGED_DENOISE 16
+!define ASTRO_OPTIONS_CHANGED_DETAIL 17
+!define ASTRO_OPTIONS_CHANGED_TRAILS 18
+!define ASTRO_OPTIONS_CHANGED_EXTRACT_BACKGROUND 19
+!define ASTRO_EDITOR_ACTION_AUTO_STRETCH 20
+!define ASTRO_EDITOR_ACTION_RESET 21
+!define ASTRO_EDITOR_ACTION_FIT_VIEW 22
+!define ASTRO_EDITOR_ACTION_EXPORT_PNG 23
+!define ASTRO_EDITOR_ACTION_SAVE_FITS 24
+!define ASTRO_OPTIONS_CHANGED_CROP_ENABLED 25
+!define ASTRO_EDITOR_ACTION_RESET_CROP 26
+!define ASTRO_EDITOR_ACTION_APPLY_CROP 27
+!define ASTRO_OPTIONS_CHANGED_VIEW_MODE 28
+!define ASTRO_OPTIONS_CHANGED_CROP_ASPECT 29
+!define ASTRO_OPTIONS_CHANGED_CLIPPING_WARNINGS 30
+!define ASTRO_OPTIONS_CHANGED_STAR_PROTECTION 31
+!define ASTRO_OPTIONS_CHANGED_STAR_REDUCTION 32
+!define ASTRO_OPTIONS_CHANGED_WARMTH 33
+!define ASTRO_OPTIONS_CHANGED_WHITE_BALANCE 34
+!define ASTRO_OPTIONS_CHANGED_HIGHLIGHTS 35
+!define ASTRO_OPTIONS_CHANGED_SHARPEN 36
+!define ASTRO_OPTIONS_CHANGED_SHADOWS 37
+!define ASTRO_SESSION_ACTION_OPEN_FITS 38
+!define ASTRO_SESSION_ACTION_SELECT_FOLDER 39
+!define ASTRO_SESSION_ACTION_AUTO_STACK 40
+!define ASTRO_SESSION_CHANGED_DRIZZLE 41
+!define ASTRO_SESSION_ACTION_CLOSE 42
+!define ASTRO_OPTIONS_CHANGED_INT16_EXPORT 43
+
+!define ASTRO_OPTIONS_SECTION_COUNT 6
+
+class AstroOptionsPanel
+    controlID: int
+    parentForm: void*
+    x: float
+    y: float
+    w: float
+    h: float
+    caption: char[64]
+    visible: int
+    sections: D2DExpander*[6]
+    sectionContentHeights: float[6]
+    sectionTops: float[6]
+    toneWindow: D2DRangeSlider*
+    blackPoint: D2DKnob*
+    gamma: D2DKnob*
+    stretch: D2DKnob*
+    saturation: D2DKnob*
+    contrast: D2DKnob*
+    warmth: D2DKnob*
+    whiteBalance: D2DKnob*
+    highlights: D2DKnob*
+    sharpen: D2DKnob*
+    shadows: D2DKnob*
+    red: D2DVSlider*
+    green: D2DVSlider*
+    blue: D2DVSlider*
+    sigma: D2DKnob*
+    rotation: D2DSegmentedControl*
+    flipHorizontal: D2DCheckbox*
+    flipVertical: D2DCheckbox*
+    histogram: D2DCheckbox*
+    clippingWarnings: D2DCheckbox*
+    neutralBackground: D2DCheckbox*
+    extractBackground: D2DCheckbox*
+    hyperbolic: D2DCheckbox*
+    denoise: D2DKnob*
+    detail: D2DKnob*
+    lightPollution: D2DKnob*
+    trails: D2DKnob*
+    starProtection: D2DKnob*
+    starReduction: D2DKnob*
+    cropEnabled: D2DCheckbox*
+    cropAspect: D2DSegmentedControl*
+    applyCrop: D2DButton*
+    resetCrop: D2DButton*
+    autoStretch: D2DButton*
+    resetEditor: D2DButton*
+    fitView: D2DButton*
+    exportPng: D2DButton*
+    saveFits: D2DButton*
+    int16Fits: D2DCheckbox*
+    viewMode: D2DSegmentedControl*
+    openFits: D2DButton*
+    selectFolder: D2DButton*
+    drizzle: D2DSegmentedControl*
+    startAutoStack: D2DButton*
+    autoProgress: D2DProgressBar*
+    closeApp: D2DButton*
+    qualityText: char*
+    rangeText: char*
+    cropText: char*
+    objectText: char*
+    fileText: char*
+    captureText: char*
+    coordinateText: char*
+    sensorText: char*
+    folderText: char*
+    autoJobText: char*
+    scrollOffset: float
+    contentHeight: float
+    draggingPanel: int
+    dragOffsetX: float
+    dragOffsetY: float
+    userPositioned: int
+    changedOption: int
+    OnChange: void*
+    knobFontSize: float
+
+    sub __init__()
+        self.controlID = 0
+        self.parentForm = NULL
+        self.x = 0.0f
+        self.y = 0.0f
+        self.w = 392.0f
+        self.h = 802.0f
+        self.visible = 1
+        self.changedOption = 0
+        self.OnChange = NULL
+        self.qualityText = "Quality analysis unavailable"
+        self.rangeText = "Pixel range unavailable"
+        self.cropText = "FULL IMAGE"
+        self.objectText = "NO FITS LOADED"
+        self.fileText = "Open a SeeStar FITS image to begin"
+        self.captureText = "Capture metadata unavailable"
+        self.coordinateText = "Coordinates unavailable"
+        self.sensorText = "Sensor metadata unavailable"
+        self.folderText = "No capture folder selected"
+        self.autoJobText = "READY - choose a capture folder, then press START"
+        self.scrollOffset = 0.0f
+        self.contentHeight = 0.0f
+        self.draggingPanel = 0
+        self.dragOffsetX = 0.0f
+        self.dragOffsetY = 0.0f
+        self.userPositioned = 0
+        self.knobFontSize = 8.0f
+        memset(self.caption, 0, 64)
+
+        headers: char*[6] = ["TONE & STRETCH", "COLOR & STACK", "ORIENTATION & PROCESSING", "CROP", "OUTPUT & INSPECTION", "SESSION & CAPTURE"]
+        self.sectionContentHeights[0] = 158.0f
+        self.sectionContentHeights[1] = 126.0f
+        self.sectionContentHeights[2] = 414.0f
+        self.sectionContentHeights[3] = 140.0f
+        self.sectionContentHeights[4] = 356.0f
+        self.sectionContentHeights[5] = 546.0f
+        sectionIndex: int = 0
+        while sectionIndex < ASTRO_OPTIONS_SECTION_COUNT
+            section: D2DExpander* = New D2DExpander()
+            self.sections[sectionIndex] = section
+            section.AddItem(headers[sectionIndex])
+            section.HeaderHeight = 34.0f
+            section.ContentHeight = self.sectionContentHeights[sectionIndex]
+            section.SetExpanded(0, sectionIndex = 0)
+            sectionIndex += 1
+        end
+
+        self.toneWindow = New D2DRangeSlider()
+        self.blackPoint = New D2DKnob()
+        self.ConfigureKnob(self.blackPoint, -101, "BLACK POINT", 0.0f, 1.0f, 0.0001f, 0.0025f)
+        self.toneWindow.controlID = -120
+        self.toneWindow.Label = "TONE WINDOW / WHITE POINT"
+        self.toneWindow.UnitA = "BLACK POINT"
+        self.toneWindow.UnitB = "WHITE POINT"
+        self.toneWindow.Min = 0.0f
+        self.toneWindow.Max = 1.0f
+        self.toneWindow.Step = 0.0001f
+        self.gamma = New D2DKnob()
+        self.ConfigureKnob(self.gamma, -102, "GAMMA", 0.5f, 2.0f, 0.01f, 0.0025f)
+        self.gamma.FontSize = self.knobFontSize
+        self.stretch = New D2DKnob()
+        self.ConfigureKnob(self.stretch, -103, "STRETCH", 1.0f, 80.0f, 0.01f, 0.025f)
+        self.stretch.FontSize = self.knobFontSize
+        self.warmth = New D2DKnob()
+        self.ConfigureKnob(self.warmth, -115, "TEMPERATURE", -1.0f, 1.0f, 0.01f, 0.0025f)
+        self.warmth.FontSize = self.knobFontSize
+        self.whiteBalance = New D2DKnob()
+        self.ConfigureKnob(self.whiteBalance, -116, "TINT", -1.0f, 1.0f, 0.01f, 0.0025f)
+        self.whiteBalance.FontSize = self.knobFontSize
+        self.highlights = New D2DKnob()
+        self.ConfigureKnob(self.highlights, -117, "HIGHLIGHTS", 0.0f, 1.0f, 0.01f, 0.0025f)
+        self.highlights.FontSize = self.knobFontSize
+        self.sharpen = New D2DKnob()
+        self.shadows = New D2DKnob()
+        self.ConfigureKnob(self.shadows, -119, "SHADOWS", 0.0f, 1.0f, 0.01f, 0.0025f)
+        self.ConfigureKnob(self.sharpen, -118, "SHARPEN", 0.0f, 1.0f, 0.01f, 0.0025f)
+        self.shadows.FontSize = self.knobFontSize
+        self.sharpen.FontSize = self.knobFontSize
+        self.contrast = New D2DKnob()
+        self.ConfigureKnob(self.contrast, -121, "CONTRAST", 0.0f, 2.0f, 0.01f, 0.0025f)
+        self.contrast.FontSize = self.knobFontSize
+        self.saturation = New D2DKnob()
+        self.ConfigureKnob(self.saturation, -104, "SATURATION", 0.0f, 2.0f, 0.01f, 0.0025f)
+        self.saturation.FontSize = self.knobFontSize
+        self.red = New D2DVSlider()
+        self.ConfigureVSlider(self.red, -105, "RED")
+        self.green = New D2DVSlider()
+        self.ConfigureVSlider(self.green, -106, "GREEN")
+        self.blue = New D2DVSlider()
+        self.ConfigureVSlider(self.blue, -107, "BLUE")
+        self.sigma = New D2DKnob()
+        self.ConfigureKnob(self.sigma, -108, "STACK SIGMA", 1.0f, 4.0f, 0.01f, 0.005f)
+        self.sigma.FontSize = self.knobFontSize
+
+        self.rotation = New D2DSegmentedControl()
+        self.rotation.AddItem("0?")
+        self.rotation.AddItem("90?")
+        self.rotation.AddItem("180?")
+        self.rotation.AddItem("270?")
+        self.flipHorizontal = self.NewCheckbox("FLIP HORIZONTAL")
+        self.flipVertical = self.NewCheckbox("FLIP VERTICAL")
+        self.histogram = self.NewCheckbox("HISTOGRAM")
+        self.clippingWarnings = self.NewCheckbox("CLIPPING WARNINGS")
+        self.neutralBackground = self.NewCheckbox("NEUTRAL BG")
+        self.extractBackground = self.NewCheckbox("EXTRACT BG")
+        self.hyperbolic = self.NewCheckbox("GHS")
+        self.denoise = New D2DKnob()
+        self.ConfigureKnob(self.denoise, -109, "DENOISE", 0.0f, 1.0f, 0.01f, 0.0025f)
+        self.denoise.FontSize = self.knobFontSize
+        self.detail = New D2DKnob()
+        self.ConfigureKnob(self.detail, -110, "DETAIL", 0.0f, 1.0f, 0.01f, 0.0025f)
+        self.detail.FontSize = self.knobFontSize
+        self.lightPollution = New D2DKnob()
+        self.ConfigureKnob(self.lightPollution, -111, "LP REMOVE", 0.0f, 1.0f, 0.01f, 0.0025f)
+        self.lightPollution.FontSize = self.knobFontSize
+        self.trails = New D2DKnob()
+        self.ConfigureKnob(self.trails, -112, "TRAILS", 0.0f, 1.0f, 0.01f, 0.0025f)
+        self.trails.FontSize = self.knobFontSize
+        self.starProtection = New D2DKnob()
+        self.ConfigureKnob(self.starProtection, -113, "STAR PROTECT", 0.0f, 1.0f, 0.01f, 0.0025f)
+        self.starProtection.FontSize = self.knobFontSize
+        self.starReduction = New D2DKnob()
+        self.ConfigureKnob(self.starReduction, -114, "STAR REDUCE", 0.0f, 1.0f, 0.01f, 0.0025f)
+        self.starReduction.FontSize = self.knobFontSize
+
+        self.cropEnabled = self.NewCheckbox("ENABLE CROP")
+        self.cropAspect = New D2DSegmentedControl()
+        self.cropAspect.AddItem("FREE")
+        self.cropAspect.AddItem("1:1")
+        self.cropAspect.AddItem("4:3")
+        self.cropAspect.AddItem("3:2")
+        self.cropAspect.AddItem("16:9")
+        self.applyCrop = self.NewButton("APPLY CROP")
+        self.resetCrop = self.NewButton("RESET CROP")
+
+        self.autoStretch = self.NewButton("AUTO STRETCH")
+        self.resetEditor = self.NewButton("RESET")
+        self.fitView = self.NewButton("FIT VIEW")
+        self.exportPng = self.NewButton("EXPORT PNG")
+        self.saveFits = self.NewButton("SAVE STACKED FITS")
+        self.int16Fits = self.NewCheckbox("INT16 FITS (SCALED)")
+        self.viewMode = New D2DSegmentedControl()
+        self.viewMode.AddItem("EDIT")
+        self.viewMode.AddItem("BEFORE | AFTER")
+
+        self.openFits = self.NewButton("OPEN FITS")
+        self.selectFolder = self.NewButton("SELECT CAPTURE FOLDER...")
+        self.drizzle = New D2DSegmentedControl()
+        self.drizzle.AddItem("NO DRIZZLE")
+        self.drizzle.AddItem("2X DRIZZLE")
+        self.drizzle.AddItem("3X DRIZZLE")
+        self.startAutoStack = self.NewButton("START AUTO STACK")
+        self.autoProgress = New D2DProgressBar()
+        self.autoProgress.Label = "AUTO STACK PROGRESS"
+        #self.closeApp = self.NewButton("CLOSE APPLICATION")
+    end
+
+    sub ConfigureKnob(control: D2DKnob*, id: int, label: char*, minimum: float, maximum: float, step: float, sensitivity: float)
+        control.controlID = id
+        control.Label = label
+        control.Min = minimum
+        control.Max = maximum
+        control.Step = step
+        control.Sensitivity = sensitivity
+    end
+
+    sub ConfigureVSlider(control: D2DVSlider*, id: int, label: char*)
+        control.controlID = id
+        control.Label = label
+        control.Min = 0.0f
+        control.Max = 2.0f
+        control.Value = 1.0f
+    end
+
+    function NewCheckbox(label: char*) -> D2DCheckbox*
+        control: D2DCheckbox* = New D2DCheckbox()
+        control.Label = label
+        return control
+    end
+
+    function NewButton(label: char*) -> D2DButton*
+        control: D2DButton* = New D2DButton()
+        control.Text = label
+        return control
+    end
+
+    function SectionExpanded(index: int) -> int
+        if index < 0 Or index >= ASTRO_OPTIONS_SECTION_COUNT then return 0
+        section: D2DExpander* = self.sections[index]
+        return section.expanded[0]
+    end
+
+    function ContainsPoint(pointX: float, pointY: float) -> int
+        return self.visible And pointX >= self.x And pointX <= self.x + self.w And pointY >= self.y And pointY <= self.y + self.h
+    end
+
+    sub OpenSection(index: int)
+        sectionIndex: int = 0
+        while sectionIndex < ASTRO_OPTIONS_SECTION_COUNT
+            section: D2DExpander* = self.sections[sectionIndex]
+            section.SetExpanded(0, sectionIndex = index)
+            sectionIndex += 1
+        end
+    end
+
+    sub NotifyChanged(optionCode: int)
+        self.changedOption = optionCode
+        if self.OnChange <> NULL then
+            handler: void* = self.OnChange
+            handler((void*)self)
+        end
+    end
+
+    sub LayoutSections()
+        self.contentHeight = 0.0f
+        sectionIndex: int = 0
+        while sectionIndex < ASTRO_OPTIONS_SECTION_COUNT
+            sectionHeight: float = 34.0f
+            if self.SectionExpanded(sectionIndex) then sectionHeight += self.sectionContentHeights[sectionIndex]
+            self.contentHeight += sectionHeight + 6.0f
+            sectionIndex += 1
+        end
+        viewportHeight: float = max(1.0f, self.h - 30.0f)
+        maximumScroll: float = max(0.0f, self.contentHeight - viewportHeight)
+        self.scrollOffset = max(0.0f, min(self.scrollOffset, maximumScroll))
+        cursorY: float = self.y + 28.0f - self.scrollOffset
+        layoutIndex: int = 0
+        while layoutIndex < ASTRO_OPTIONS_SECTION_COUNT
+            sectionIndex = layoutIndex
+            if layoutIndex = 0 then
+                sectionIndex = 5
+            else
+                sectionIndex = layoutIndex - 1
+            end
+            self.sectionTops[sectionIndex] = cursorY
+            sectionHeight: float = 34.0f
+            expandedState: int = self.SectionExpanded(sectionIndex)
+            if expandedState then sectionHeight += self.sectionContentHeights[sectionIndex]
+            section: D2DExpander* = self.sections[sectionIndex]
+            section.Left = self.x + 10.0f
+            section.Top = cursorY
+            section.Width = self.w - 30.0f
+            section.Height = sectionHeight
+            cursorY += sectionHeight + 6.0f
+            layoutIndex += 1
+        end
+    end
+
+    sub LayoutTone()
+        top: float = self.sectionTops[0] + 42.0f
+        innerX: float = self.x + 20.0f
+        innerW: float = self.w - 40.0f
+        knobSize: float = 64.0f
+        self.toneWindow.Left = innerX
+        self.toneWindow.Top = top
+        self.toneWindow.Width = innerW - knobSize * 2.0f - 20.0f
+        self.toneWindow.Height = 68.0f
+        self.gamma.Left = innerX + innerW - knobSize * 2.0f - 10.0f
+        self.gamma.Top = top
+        self.gamma.Width = knobSize
+        self.stretch.Left = innerX + innerW - knobSize
+        self.stretch.Top = top
+        self.stretch.Width = knobSize
+    end
+
+    sub LayoutColor()
+        top: float = self.sectionTops[1] + 43.0f
+        innerX: float = self.x + 20.0f
+        innerW: float = self.w - 40.0f
+        itemW: float = (innerW - 28.0f) / 5.0f
+        gap: float = 7.0f
+        self.saturation.Left = innerX
+        self.saturation.Top = top
+        self.saturation.Width = itemW
+        self.red.Left = innerX + itemW + gap
+        self.red.Top = top
+        self.red.Width = itemW
+        self.red.Height = 72.0f
+        self.green.Left = innerX + (itemW + gap) * 2.0f
+        self.green.Top = top
+        self.green.Width = itemW
+        self.green.Height = 72.0f
+        self.blue.Left = innerX + (itemW + gap) * 3.0f
+        self.blue.Top = top
+        self.blue.Width = itemW
+        self.blue.Height = 72.0f
+        self.sigma.Left = innerX + (itemW + gap) * 4.0f
+        self.sigma.Top = top
+        self.sigma.Width = itemW
+    end
+
+    sub LayoutOrientation()
+        top: float = self.sectionTops[2] + 43.0f
+        innerX: float = self.x + 20.0f
+        innerW: float = self.w - 40.0f
+        halfW: float = (innerW - 10.0f) * 0.5f
+        self.rotation.Left = innerX
+        self.rotation.Top = top
+        self.rotation.Width = innerW
+        self.rotation.Height = 28.0f
+        self.flipHorizontal.Left = innerX
+        self.flipHorizontal.Top = top + 36.0f
+        self.flipVertical.Left = innerX + halfW + 10.0f
+        self.flipVertical.Top = top + 36.0f
+        self.histogram.Left = innerX
+        self.histogram.Top = top + 60.0f
+        self.neutralBackground.Left = innerX + halfW + 10.0f
+        self.neutralBackground.Top = top + 60.0f
+        self.extractBackground.Left = innerX
+        self.extractBackground.Top = top + 84.0f
+        self.hyperbolic.Left = innerX + halfW + 10.0f
+        self.hyperbolic.Top = top + 84.0f
+        self.clippingWarnings.Left = innerX
+        self.clippingWarnings.Top = top + 108.0f
+        filterW: float = 46.0f
+        filterGap: float = (innerW - filterW * 4.0f) / 13.0f
+        self.denoise.Left = innerX
+        self.denoise.Top = top + 144.0f
+        self.denoise.Width = filterW
+        self.detail.Left = innerX + filterW + filterGap
+        self.detail.Top = top + 144.0f
+        self.detail.Width = filterW
+        self.lightPollution.Left = innerX + (filterW + filterGap) * 2.0f
+        self.lightPollution.Top = top + 144.0f
+        self.lightPollution.Width = filterW
+        self.trails.Left = innerX + (filterW + filterGap) * 3.0f
+        self.trails.Top = top + 144.0f
+        self.trails.Width = filterW
+        self.starProtection.Left = innerX
+        self.starProtection.Top = top + 234.0f
+        self.starProtection.Width = filterW
+        self.starReduction.Left = innerX + filterW + filterGap
+        self.starReduction.Top = top + 234.0f
+        self.contrast.Left = innerX + (filterW + filterGap) * 3.0f
+        self.contrast.Top = top + 234.0f
+        self.contrast.Width = filterW
+        self.warmth.Left = innerX
+        self.warmth.Top = top + 320.0f
+        self.warmth.Width = filterW
+        self.whiteBalance.Left = innerX + filterW + filterGap
+        self.whiteBalance.Top = top + 320.0f
+        self.whiteBalance.Width = filterW
+        self.blackPoint.Left = innerX + (filterW + filterGap) * 2.0f
+        self.blackPoint.Top = top + 320.0f
+        self.blackPoint.Width = filterW
+        self.highlights.Left = innerX + (filterW + filterGap) * 3.0f
+        self.highlights.Top = top + 320.0f
+        self.highlights.Width = filterW
+        self.sharpen.Left = innerX + (filterW + filterGap) * 4.0f
+        self.sharpen.Top = top + 320.0f
+        self.sharpen.Width = filterW
+        self.shadows.Left = innerX + (filterW + filterGap) * 2.0f
+        self.shadows.Top = top + 234.0f
+        self.shadows.Width = filterW
+        self.starReduction.Width = filterW
+    end
+
+    sub LayoutOutput()
+        top: float = self.sectionTops[4] + 43.0f
+        innerX: float = self.x + 20.0f
+        innerW: float = self.w - 40.0f
+        halfW: float = (innerW - 10.0f) * 0.5f
+        self.autoStretch.Left = innerX
+        self.autoStretch.Top = top
+        self.autoStretch.Width = halfW
+        self.autoStretch.Height = 30.0f
+        self.resetEditor.Left = innerX + halfW + 10.0f
+        self.resetEditor.Top = top
+        self.resetEditor.Width = halfW
+        self.resetEditor.Height = 30.0f
+        self.fitView.Left = innerX
+        self.fitView.Top = top + 38.0f
+        self.fitView.Width = halfW
+        self.fitView.Height = 30.0f
+        self.exportPng.Left = innerX + halfW + 10.0f
+        self.exportPng.Top = top + 38.0f
+        self.exportPng.Width = halfW
+        self.exportPng.Height = 30.0f
+        self.saveFits.Left = innerX
+        self.saveFits.Top = top + 76.0f
+        self.saveFits.Width = innerW
+        self.saveFits.Height = 30.0f
+        self.int16Fits.Left = innerX
+        self.int16Fits.Top = top + 134.0f
+        self.viewMode.Left = innerX
+        self.viewMode.Top = top + 160.0f
+        self.viewMode.Width = innerW
+        self.viewMode.Height = 30.0f
+    end
+
+    sub LayoutSession()
+        top: float = self.sectionTops[5] + 43.0f
+        innerX: float = self.x + 20.0f
+        innerW: float = self.w - 50.0f
+        self.openFits.Left = innerX
+        self.openFits.Top = top
+        self.openFits.Width = innerW
+        self.openFits.Height = 32.0f
+        self.selectFolder.Left = innerX
+        self.selectFolder.Top = top + 286.0f
+        self.selectFolder.Width = innerW
+        self.selectFolder.Height = 30.0f
+        self.drizzle.Left = innerX
+        self.drizzle.Top = top + 326.0f
+        self.drizzle.Width = innerW
+        self.drizzle.Height = 28.0f
+        self.startAutoStack.Left = innerX
+        self.startAutoStack.Top = top + 360.0f
+        self.startAutoStack.Width = innerW
+        self.startAutoStack.Height = 38.0f
+        self.autoProgress.Left = innerX
+        self.autoProgress.Top = top + 404.0f
+        self.autoProgress.Width = innerW
+        self.autoProgress.Height = 22.0f
+        #self.closeApp.Left = innerX
+        #self.closeApp.Top = top + 506.0f
+        #self.closeApp.Width = innerW
+        #self.closeApp.Height = 28.0f
+        #self.closeApp.Visible = false
+    end
+
+    sub LayoutCrop()
+        top: float = self.sectionTops[3] + 43.0f
+        innerX: float = self.x + 20.0f
+        innerW: float = self.w - 40.0f
+        halfW: float = (innerW - 10.0f) * 0.5f
+        self.cropEnabled.Left = innerX
+        self.cropEnabled.Top = top
+        self.cropAspect.Left = innerX
+        self.cropAspect.Top = top + 24.0f
+        self.cropAspect.Width = innerW
+        self.cropAspect.Height = 28.0f
+        self.applyCrop.Left = innerX
+        self.applyCrop.Top = top + 58.0f
+        self.applyCrop.Width = halfW
+        self.applyCrop.Height = 28.0f
+        self.resetCrop.Left = innerX + halfW + 10.0f
+        self.resetCrop.Top = top + 58.0f
+        self.resetCrop.Width = halfW
+        self.resetCrop.Height = 28.0f
+    end
+
+    sub LayoutChildren()
+        self.LayoutSections()
+        self.LayoutTone()
+        self.LayoutColor()
+        self.LayoutOrientation()
+        self.LayoutCrop()
+        self.LayoutOutput()
+        self.LayoutSession()
+    end
+
+    function ProcessSections(mx: float, my: float, mouseDown: int, mousePressed: int, mouseReleased: int) -> int
+        headerChanged: int = 0
+        sectionIndex: int = 0
+        while sectionIndex < ASTRO_OPTIONS_SECTION_COUNT
+            section: D2DExpander* = self.sections[sectionIndex]
+            section.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+            if section.eventFired then
+                headerChanged = 1
+            end
+            sectionIndex += 1
+        end
+        return headerChanged
+    end
+
+    sub ProcessTone(mx: float, my: float, mouseDown: int, mousePressed: int, mouseReleased: int, form: D2DForm*)
+        self.toneWindow.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.toneWindow.eventFired then
+            self.blackPoint.Value = self.toneWindow.ValueA
+            self.NotifyChanged(ASTRO_EDITOR_CHANGED_BLACK_WHITE)
+        end
+        self.gamma.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.gamma.eventFired then self.NotifyChanged(ASTRO_EDITOR_CHANGED_GAMMA)
+        self.stretch.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.stretch.eventFired then self.NotifyChanged(ASTRO_EDITOR_CHANGED_STRETCH)
+    end
+
+    sub ProcessColor(mx: float, my: float, mouseDown: int, mousePressed: int, mouseReleased: int, form: D2DForm*)
+        self.saturation.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.saturation.eventFired then self.NotifyChanged(ASTRO_EDITOR_CHANGED_SATURATION)
+        self.red.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.red.eventFired then self.NotifyChanged(ASTRO_EDITOR_CHANGED_RED)
+        self.green.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.green.eventFired then self.NotifyChanged(ASTRO_EDITOR_CHANGED_GREEN)
+        self.blue.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.blue.eventFired then self.NotifyChanged(ASTRO_EDITOR_CHANGED_BLUE)
+        self.sigma.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.sigma.eventFired then self.NotifyChanged(ASTRO_EDITOR_CHANGED_SIGMA)
+    end
+
+    sub ProcessOrientation(mx: float, my: float, mouseDown: int, mousePressed: int, mouseReleased: int, form: D2DForm*)
+        self.rotation.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.rotation.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_ROTATION)
+        self.flipHorizontal.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.flipHorizontal.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_FLIP_HORIZONTAL)
+        self.flipVertical.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.flipVertical.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_FLIP_VERTICAL)
+        self.histogram.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.histogram.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_HISTOGRAM)
+        self.clippingWarnings.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.clippingWarnings.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_CLIPPING_WARNINGS)
+        self.neutralBackground.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.neutralBackground.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_NEUTRAL_BACKGROUND)
+        self.extractBackground.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.extractBackground.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_EXTRACT_BACKGROUND)
+        self.hyperbolic.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.hyperbolic.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_HYPERBOLIC)
+        self.denoise.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.denoise.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_DENOISE)
+        self.contrast.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.contrast.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_CONTRAST)
+        self.detail.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.detail.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_DETAIL)
+        self.lightPollution.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.lightPollution.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_LIGHT_POLLUTION)
+        self.trails.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.trails.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_TRAILS)
+        self.starProtection.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.starProtection.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_STAR_PROTECTION)
+        self.blackPoint.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.blackPoint.eventFired then
+            self.toneWindow.ValueA = self.blackPoint.Value
+            self.NotifyChanged(ASTRO_EDITOR_CHANGED_BLACK_WHITE)
+        end
+        self.starReduction.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.starReduction.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_STAR_REDUCTION)
+        self.warmth.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.warmth.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_WARMTH)
+        self.whiteBalance.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.whiteBalance.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_WHITE_BALANCE)
+        self.highlights.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.highlights.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_HIGHLIGHTS)
+        self.sharpen.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.sharpen.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_SHARPEN)
+        self.shadows.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased, form)
+        if self.shadows.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_SHADOWS)
+    end
+
+    sub ProcessOutput(mx: float, my: float, mouseDown: int, mousePressed: int, mouseReleased: int)
+        self.autoStretch.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.autoStretch.eventFired then self.NotifyChanged(ASTRO_EDITOR_ACTION_AUTO_STRETCH)
+        self.resetEditor.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.resetEditor.eventFired then self.NotifyChanged(ASTRO_EDITOR_ACTION_RESET)
+        self.fitView.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.fitView.eventFired then self.NotifyChanged(ASTRO_EDITOR_ACTION_FIT_VIEW)
+        self.exportPng.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.exportPng.eventFired then self.NotifyChanged(ASTRO_EDITOR_ACTION_EXPORT_PNG)
+        self.saveFits.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.saveFits.eventFired then self.NotifyChanged(ASTRO_EDITOR_ACTION_SAVE_FITS)
+        self.int16Fits.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.int16Fits.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_INT16_EXPORT)
+        self.viewMode.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.viewMode.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_VIEW_MODE)
+    end
+
+    sub ProcessCrop(mx: float, my: float, mouseDown: int, mousePressed: int, mouseReleased: int)
+        self.cropEnabled.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.cropEnabled.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_CROP_ENABLED)
+        self.cropAspect.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.cropAspect.eventFired then self.NotifyChanged(ASTRO_OPTIONS_CHANGED_CROP_ASPECT)
+        self.applyCrop.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.applyCrop.eventFired then self.NotifyChanged(ASTRO_EDITOR_ACTION_APPLY_CROP)
+        self.resetCrop.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.resetCrop.eventFired then self.NotifyChanged(ASTRO_EDITOR_ACTION_RESET_CROP)
+    end
+
+    sub ProcessSession(mx: float, my: float, mouseDown: int, mousePressed: int, mouseReleased: int)
+        self.openFits.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.openFits.eventFired then self.NotifyChanged(ASTRO_SESSION_ACTION_OPEN_FITS)
+        self.selectFolder.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.selectFolder.eventFired then self.NotifyChanged(ASTRO_SESSION_ACTION_SELECT_FOLDER)
+        self.drizzle.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.drizzle.eventFired then self.NotifyChanged(ASTRO_SESSION_CHANGED_DRIZZLE)
+        self.startAutoStack.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        if self.startAutoStack.eventFired then self.NotifyChanged(ASTRO_SESSION_ACTION_AUTO_STACK)
+        #self.closeApp.ProcessInput(mx, my, mouseDown, mousePressed, mouseReleased)
+        #if self.closeApp.eventFired then self.NotifyChanged(ASTRO_SESSION_ACTION_CLOSE)
+    end
+
+    sub DrawTone()
+        self.toneWindow.Draw()
+        self.gamma.Draw()
+        self.stretch.Draw()
+    end
+
+    sub DrawColor()
+        self.saturation.Draw()
+        self.red.Draw()
+        self.green.Draw()
+        self.blue.Draw()
+        self.sigma.Draw()
+    end
+
+    sub DrawOrientation()
+        self.rotation.Draw()
+        self.flipHorizontal.Draw()
+        self.flipVertical.Draw()
+        self.histogram.Draw()
+        self.clippingWarnings.Draw()
+        self.neutralBackground.Draw()
+        self.extractBackground.Draw()
+        self.hyperbolic.Draw()
+        self.denoise.Draw()
+        self.contrast.Draw()
+        self.detail.Draw()
+        self.lightPollution.Draw()
+        self.trails.Draw()
+        self.starProtection.Draw()
+        self.starReduction.Draw()
+        self.blackPoint.Draw()
+        self.warmth.Draw()
+        self.whiteBalance.Draw()
+        self.highlights.Draw()
+        self.sharpen.Draw()
+        self.shadows.Draw()
+    end
+
+    sub DrawOutput()
+        self.autoStretch.Draw()
+        self.resetEditor.Draw()
+        self.fitView.Draw()
+        self.exportPng.Draw()
+        self.saveFits.Draw()
+        self.int16Fits.Draw()
+        DDrawText("VIEW MODE", self.x + 20.0f, self.sectionTops[4] + 162.0f, 9.0f, d2dgui_theme.textSecondary)
+        self.viewMode.Draw()
+        textX: float = self.x + 20.0f
+        textY: float = self.sectionTops[4] + 260.0f
+        textW: float = self.w - 40.0f
+        DDrawText("QUALITY INSPECTOR", textX, textY, 10.0f, d2dgui_theme.textPrimary)
+        DDrawTextBox(self.qualityText, textX, textY + 22.0f, textW, 42.0f, 9.0f, 0, 0, d2dgui_theme.textSecondary)
+        DDrawTextBox(self.rangeText, textX, textY + 72.0f, textW, 42.0f, 9.0f, 0, 0, d2dgui_theme.textSecondary)
+    end
+
+    sub DrawCrop()
+        self.cropEnabled.Draw()
+        self.cropAspect.Draw()
+        self.applyCrop.Draw()
+        self.resetCrop.Draw()
+        DDrawText(self.cropText, self.x + 20.0f, self.sectionTops[3] + 130.0f, 9.0f, d2dgui_theme.textSecondary)
+    end
+
+    sub DrawSession()
+        top: float = self.sectionTops[5] + 43.0f
+        textX: float = self.x + 20.0f
+        textW: float = self.w - 50.0f
+        self.openFits.Draw()
+        DDrawText(self.objectText, textX, top + 44.0f, 13.0f, d2dgui_theme.textPrimary)
+        DDrawTextBox(self.fileText, textX, top + 66.0f, textW, 32.0f, 9.0f, 0, 0, d2dgui_theme.textSecondary)
+        DDrawText("CAPTURE", textX, top + 108.0f, 9.0f, d2dgui_theme.textPrimary)
+        DDrawTextBox(self.captureText, textX, top + 126.0f, textW, 38.0f, 9.0f, 0, 0, d2dgui_theme.textSecondary)
+        DDrawText("COORDINATES", textX, top + 172.0f, 9.0f, d2dgui_theme.textPrimary)
+        DDrawTextBox(self.coordinateText, textX, top + 190.0f, textW, 32.0f, 9.0f, 0, 0, d2dgui_theme.textSecondary)
+        DDrawText("SENSOR", textX, top + 230.0f, 9.0f, d2dgui_theme.textPrimary)
+        DDrawTextBox(self.sensorText, textX, top + 248.0f, textW, 30.0f, 9.0f, 0, 0, d2dgui_theme.textSecondary)
+        self.selectFolder.Draw()
+        self.drizzle.Draw()
+        self.startAutoStack.Draw()
+        self.autoProgress.Draw()
+        DDrawTextBox(self.folderText, textX, top + 452.0f, textW, 22.0f, 8.0f, 0, 0, d2dgui_theme.textSecondary)
+        DDrawTextBox(self.autoJobText, textX, top + 465.0f, textW, 18.0f, 11.0f, 0, 0, d2dgui_theme.textSecondary)
+        #self.closeApp.Draw()
+    end
+
+    sub Draw()
+        if self.visible = 0 then return
+        self.LayoutChildren()
+        form: D2DForm* = (D2DForm*)self.parentForm
+        mx: float = (float)DGetMouseX()
+        my: float = (float)DGetMouseY()
+        mouseDown: int = DIsMouseButtonDown(0)
+        mousePressed: int = DIsMouseButtonPressed(0)
+        mouseReleased: int = DIsMouseButtonReleased(0)
+        headerInside: int = mx >= self.x And mx <= self.x + self.w And my >= self.y And my <= self.y + 28.0f
+        if mousePressed And headerInside then
+            self.draggingPanel = 1
+            self.userPositioned = 1
+            self.dragOffsetX = mx - self.x
+            self.dragOffsetY = my - self.y
+        end
+        if self.draggingPanel then
+            if mouseDown then
+                self.x = mx - self.dragOffsetX
+                self.y = my - self.dragOffsetY
+                self.LayoutChildren()
+            else
+                self.draggingPanel = 0
+            end
+        end
+        viewportX: float = self.x + 1.0f
+        viewportY: float = self.y + 28.0f
+        viewportW: float = self.w - 14.0f
+        viewportH: float = max(1.0f, self.h - 29.0f)
+        insideViewport: int = mx >= viewportX And mx <= viewportX + viewportW And my >= viewportY And my <= viewportY + viewportH
+        internalDrag: int = 0
+        if form <> NULL And form.activeID < 0 then internalDrag = 1
+        if insideViewport And !internalDrag then
+            wheel: float = DGetMouseWheelMove()
+            if wheel <> 0.0f then
+                maximumScroll: float = max(0.0f, self.contentHeight - viewportH)
+                self.scrollOffset = max(0.0f, min(self.scrollOffset - wheel * 48.0f, maximumScroll))
+                self.LayoutChildren()
+            end
+        end
+        inputX: float = mx
+        inputY: float = my
+        inputDown: int = mouseDown
+        inputPressed: int = mousePressed
+        inputReleased: int = mouseReleased
+        if !insideViewport And !internalDrag then
+            inputX = -1000000.0f
+            inputY = -1000000.0f
+            inputDown = 0
+            inputPressed = 0
+            inputReleased = 0
+        end
+        headerChanged: int = self.ProcessSections(inputX, inputY, inputDown, inputPressed, inputReleased)
+        self.LayoutChildren()
+
+        DDrawRectangleRounded(self.x, self.y, self.w, self.h, d2dgui_theme.panelRadius, d2dgui_theme.bgPanel)
+        DDrawRectangleRoundedLines(self.x, self.y, self.w, self.h, d2dgui_theme.panelRadius, 1.0f, d2dgui_theme.border)
+        DDrawText("EDITOR", self.x + 14.0f, self.y + 8.0f, 10.0f, d2dgui_theme.textSecondary)
+        DPushClipRect(viewportX, viewportY, viewportW, viewportH)
+        sectionIndex: int = 0
+        while sectionIndex < ASTRO_OPTIONS_SECTION_COUNT
+            section: D2DExpander* = self.sections[sectionIndex]
+            section.Draw()
+            sectionIndex += 1
+        end
+        toneSection: D2DExpander* = self.sections[0]
+        colorSection: D2DExpander* = self.sections[1]
+        orientationSection: D2DExpander* = self.sections[2]
+        cropSection: D2DExpander* = self.sections[3]
+        outputSection: D2DExpander* = self.sections[4]
+        sessionSection: D2DExpander* = self.sections[5]
+        toneExpanded: int = toneSection.expanded[0]
+        colorExpanded: int = colorSection.expanded[0]
+        orientationExpanded: int = orientationSection.expanded[0]
+        cropExpanded: int = cropSection.expanded[0]
+        outputExpanded: int = outputSection.expanded[0]
+        sessionExpanded: int = sessionSection.expanded[0]
+        if toneExpanded then
+            if headerChanged = 0 then self.ProcessTone(inputX, inputY, inputDown, inputPressed, inputReleased, form)
+            self.DrawTone()
+        end
+        if colorExpanded then
+            if headerChanged = 0 then self.ProcessColor(inputX, inputY, inputDown, inputPressed, inputReleased, form)
+            self.DrawColor()
+        end
+        if orientationExpanded then
+            if headerChanged = 0 then self.ProcessOrientation(inputX, inputY, inputDown, inputPressed, inputReleased, form)
+            self.DrawOrientation()
+        end
+        if cropExpanded then
+            if headerChanged = 0 then self.ProcessCrop(inputX, inputY, inputDown, inputPressed, inputReleased)
+            self.DrawCrop()
+        end
+        if outputExpanded then
+            if headerChanged = 0 then self.ProcessOutput(inputX, inputY, inputDown, inputPressed, inputReleased)
+            self.DrawOutput()
+        end
+        if sessionExpanded then
+            if headerChanged = 0 then self.ProcessSession(inputX, inputY, inputDown, inputPressed, inputReleased)
+            self.DrawSession()
+        end
+        DPopClip()
+        self.scrollOffset = d2dgui_DrawVScroll(self.x + self.w - 10.0f, viewportY, 7.0f, viewportH, self.contentHeight, self.scrollOffset)
+    end
+
+    property float BlackPoint
+        get: return self.toneWindow.ValueA
+        set: self.toneWindow.ValueA = value
+    end
+    property float WhitePoint
+        get: return self.toneWindow.ValueB
+        set: self.toneWindow.ValueB = value
+    end
+    property int ToneDragging
+        get: return self.toneWindow.dragging
+    end
+    property float GammaValue
+        get: return self.gamma.Value
+        set: self.gamma.Value = value
+    end
+    property float StretchValue
+        get: return self.stretch.Value
+        set: self.stretch.Value = value
+    end
+    property float WarmthValue
+        get: return self.warmth.Value
+        set: self.warmth.Value = value
+    end
+    property float WhiteBalanceValue
+        get: return self.whiteBalance.Value
+        set: self.whiteBalance.Value = value
+    end
+    property float HighlightsValue
+        get: return self.highlights.Value
+        set: self.highlights.Value = value
+    end
+    property float ShadowsValue
+        get: return self.shadows.Value
+        set: self.shadows.Value = value
+    end
+    property float SharpenValue
+        get: return self.sharpen.Value
+        set: self.sharpen.Value = value
+    end
+    property float SaturationValue
+        get: return self.saturation.Value
+        set: self.saturation.Value = value
+    end
+    property float RedValue
+        get: return self.red.Value
+        set: self.red.Value = value
+    end
+    property float GreenValue
+        get: return self.green.Value
+        set: self.green.Value = value
+    end
+    property float BlueValue
+        get: return self.blue.Value
+        set: self.blue.Value = value
+    end
+    property float SigmaValue
+        get: return self.sigma.Value
+        set: self.sigma.Value = value
+    end
+    property int RotationQuarterTurns
+        get: return self.rotation.SelectedIndex
+        set: self.rotation.SelectedIndex = value
+    end
+    property int FlipHorizontal
+        get: return self.flipHorizontal.Value
+        set: self.flipHorizontal.Value = value
+    end
+    property int FlipVertical
+        get: return self.flipVertical.Value
+        set: self.flipVertical.Value = value
+    end
+    property int ShowHistogram
+        get: return self.histogram.Value
+        set: self.histogram.Value = value
+    end
+    property int ShowClippingWarnings
+        get: return self.clippingWarnings.Value
+        set: self.clippingWarnings.Value = value
+    end
+    property int NeutralBackground
+        get: return self.neutralBackground.Value
+        set: self.neutralBackground.Value = value
+    end
+    property float LightPollutionValue
+        get: return self.lightPollution.Value
+        set: self.lightPollution.Value = value
+    end
+    property int ExtractBackground
+        get: return self.extractBackground.Value
+        set: self.extractBackground.Value = value
+    end
+    property int Hyperbolic
+        get: return self.hyperbolic.Value
+        set: self.hyperbolic.Value = value
+    end
+    property float DenoiseValue
+        get: return self.denoise.Value
+        set: self.denoise.Value = value
+    end
+    property float ContrastValue
+        get: return self.contrast.Value
+        set: self.contrast.Value = value
+    end
+    property float DetailValue
+        get: return self.detail.Value
+        set: self.detail.Value = value
+    end
+    property float TrailsValue
+        get: return self.trails.Value
+        set: self.trails.Value = value
+    end
+    property float StarProtectionValue
+        get: return self.starProtection.Value
+        set: self.starProtection.Value = value
+    end
+    property float StarReductionValue
+        get: return self.starReduction.Value
+        set: self.starReduction.Value = value
+    end
+    property int CropEnabled
+        get: return self.cropEnabled.Value
+        set: self.cropEnabled.Value = value
+    end
+    property int CropAspect
+        get: return self.cropAspect.SelectedIndex
+        set: self.cropAspect.SelectedIndex = value
+    end
+    property int Int16Fits
+        get: return self.int16Fits.Value
+        set: self.int16Fits.Value = value
+    end
+    property int ViewMode
+        get: return self.viewMode.SelectedIndex
+        set: self.viewMode.SelectedIndex = value
+    end
+    property char* CropText
+        get: return self.cropText
+        set: self.cropText = value
+    end
+    property char* QualityText
+        get: return self.qualityText
+        set: self.qualityText = value
+    end
+    property char* RangeText
+        get: return self.rangeText
+        set: self.rangeText = value
+    end
+    property char* SessionObjectText
+        get: return self.objectText
+        set: self.objectText = value
+    end
+    property char* SessionFileText
+        get: return self.fileText
+        set: self.fileText = value
+    end
+    property char* SessionCaptureText
+        get: return self.captureText
+        set: self.captureText = value
+    end
+    property char* SessionCoordinateText
+        get: return self.coordinateText
+        set: self.coordinateText = value
+    end
+    property char* SessionSensorText
+        get: return self.sensorText
+        set: self.sensorText = value
+    end
+    property char* SessionFolderText
+        get: return self.folderText
+        set: self.folderText = value
+    end
+    property char* SessionAutoJobText
+        get: return self.autoJobText
+        set: self.autoJobText = value
+    end
+    property char* SessionAutoButtonText
+        get: return self.startAutoStack.Text
+        set: self.startAutoStack.Text = value
+    end
+    property float SessionProgress
+        get: return self.autoProgress.Value
+        set: self.autoProgress.Value = value
+    end
+    property int SessionDrizzle
+        get: return self.drizzle.SelectedIndex + 1
+        set: self.drizzle.SelectedIndex = max(0, min(2, value - 1))
+    end
+    property int ChangedOption
+        get: return self.changedOption
+    end
+    property char* Caption
+        get: return self.caption
+        set: strncpy(self.caption, value, 63)
+    end
+    property char* Text
+        get: return self.caption
+        set: self.Caption = value
+    end
+    property float Left
+        get: return self.x
+        set: self.x = value
+    end
+    property float Top
+        get: return self.y
+        set: self.y = value
+    end
+    property float Width
+        get: return self.w
+        set: self.w = value
+    end
+    property float Height
+        get: return self.h
+        set: self.h = value
+    end
+    property int Visible
+        get: return self.visible
+        set: self.visible = value
+    end
+end
+
+sub AstroOptionsPanel_Draw(sender: void*)
+    control: AstroOptionsPanel* = (AstroOptionsPanel*)sender
+    if control <> NULL then control.Draw()
+end
+
+function NewAstroOptionsPanel(frm: D2DForm*, caption: char*, x: float, y: float, w: float, h: float) -> AstroOptionsPanel*
+    control: AstroOptionsPanel* = New AstroOptionsPanel()
+    id: int = frm.AddControl(D2DGUI_CTRL_CUSTOM, (void*)control)
+    control.controlID = id
+    control.parentForm = (void*)frm
+    control.x = x
+    control.y = y
+    control.w = w
+    control.h = h
+    if caption <> NULL then control.Caption = caption
+    D2DSetCustomControlDraw(frm, id, (void*)AstroOptionsPanel_Draw)
+    return control
+end

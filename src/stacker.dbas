@@ -1,0 +1,109 @@
+from "fits.dbas" import *
+
+class FitsMeanStacker
+    sums: double*
+    sampleCount: int
+    width: int
+    height: int
+    channels: int
+    frameCount: int
+    integratedFrameCount: int
+    totalWeight: double
+    totalExposure: double
+    templateMeta: FitsMetadata
+    error: char[256]
+
+    sub __init__()
+        self.sums = NULL
+        self.sampleCount = 0
+        self.width = 0
+        self.height = 0
+        self.channels = 0
+        self.frameCount = 0
+        self.integratedFrameCount = 0
+        self.totalWeight = 0.0
+        self.totalExposure = 0.0
+        memset(&self.templateMeta, 0, sizeof(FitsMetadata))
+        memset(self.error, 0, 256)
+    end
+
+    sub Clear()
+        if self.sums <> NULL then
+            free(self.sums)
+            self.sums = NULL
+        end
+        self.sampleCount = 0
+        self.width = 0
+        self.height = 0
+        self.channels = 0
+        self.frameCount = 0
+        self.integratedFrameCount = 0
+        self.totalWeight = 0.0
+        self.totalExposure = 0.0
+        memset(&self.templateMeta, 0, sizeof(FitsMetadata))
+        memset(self.error, 0, 256)
+    end
+
+    function Add(image: FitsImage*) -> int
+        if image = NULL Or !image.loaded then
+            strncpy(self.error, "Cannot stack an unloaded FITS image", 255)
+            return 0
+        end
+        if self.frameCount = 0 then
+            self.sampleCount = image.meta.sampleCount
+            self.width = image.meta.width
+            self.height = image.meta.height
+            self.channels = image.meta.channels
+            memcpy(&self.templateMeta, &image.meta, sizeof(FitsMetadata))
+            self.sums = (double*)calloc(self.sampleCount, sizeof(double))
+            if self.sums = NULL then
+                strncpy(self.error, "Not enough memory for stacking accumulator", 255)
+                return 0
+            end
+        elif image.meta.width <> self.width Or image.meta.height <> self.height Or image.meta.channels <> self.channels then
+            strncpy(self.error, "Stack frames must have matching dimensions and channels", 255)
+            return 0
+        end
+        weightFrames: int = image.meta.stackCount
+        if weightFrames <= 0 then weightFrames = 1
+        weight: double = (double)weightFrames
+        exposureContribution: double = image.meta.totalExposure
+        if exposureContribution <= 0.0 then exposureContribution = image.meta.exposure * weight
+        i: int = 0
+        while i < self.sampleCount
+            self.sums[i] += (double)image.samples[i] * weight
+            i += 1
+        end
+        self.frameCount += 1
+        self.integratedFrameCount += weightFrames
+        self.totalWeight += weight
+        self.totalExposure += exposureContribution
+        return 1
+    end
+
+    function Finish(destination: FitsImage*) -> int
+        if destination = NULL Or self.frameCount <= 0 Or self.sums = NULL then
+            strncpy(self.error, "There are no frames in the stack", 255)
+            return 0
+        end
+        destination.Clear()
+        memcpy(&destination.meta, &self.templateMeta, sizeof(FitsMetadata))
+        destination.samples = (float*)malloc(self.sampleCount * sizeof(float))
+        if destination.samples = NULL then
+            strncpy(self.error, "Not enough memory for the stacked image", 255)
+            return 0
+        end
+        i: int = 0
+        while i < self.sampleCount
+            destination.samples[i] = (float)(self.sums[i] / self.totalWeight)
+            i += 1
+        end
+        destination.meta.stackCount = self.integratedFrameCount
+        destination.meta.totalExposure = self.totalExposure
+        destination.meta.valid = 1
+        destination.loaded = 1
+        strncpy(destination.path, "Mean stack (memory)", 511)
+        FitsRecalculateStats(destination)
+        return 1
+    end
+end
